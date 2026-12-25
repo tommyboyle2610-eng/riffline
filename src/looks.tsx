@@ -14,7 +14,7 @@ const PresetName = () => { const adv = T.useAdv(), edited = useS(changed), p = u
 const PresetBtn = () => { const p = useS(s => current(s)?.name ?? null), edited = useS(changed); return <button className="preset-name" onClick={() => act.page('presets')} title="Open presets"><span className="lab">Preset</span><AnimatePresence mode="popLayout" initial={false}><motion.b key={p ?? ''} initial={{ y: 14, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -14, opacity: 0 }} transition={spring}>{p ?? 'Custom'}</motion.b></AnimatePresence>{edited && <small>Changed</small>}</button> }
 
 const EQL = ['100 Hz', '300 Hz', '900 Hz', '2.7 kHz', '6.5 kHz']
-const EqFaders = () => { const c = T.useChain(), adv = T.useAdv(), mean = (b: number[]) => Math.round(b.reduce((n, i) => n + c.eq[i], 0) / b.length * 2) / 2
+export const EqFaders = () => { const c = T.useChain(), adv = T.useAdv(), mean = (b: number[]) => Math.round(b.reduce((n, i) => n + c.eq[i], 0) / b.length * 2) / 2
   if (!adv) return <div className="eq-row">{([['Low', [0, 1]], ['Mid', [2]], ['High', [3, 4]]] as [string, number[]][]).map(([l, b]) => <Fader key={l} vertical label={l} value={mean(b)} min={-12} max={12} step={0.5} reset={0} format={v => `${v > 0 ? '+' : ''}${v}`} onChange={v => act.chain({ eq: c.eq.map((x, j) => b.includes(j) ? Math.max(-12, Math.min(12, x + v - mean(b))) : x) })} />)}</div>
   return <div className="eq-row">{EQL.map((l, i) => <Fader key={l} vertical label={l} value={c.eq[i]} min={-12} max={12} step={0.5} reset={0} format={fmt.db} onChange={v => act.chain({ eq: c.eq.map((x, j) => j === i ? v : x) })} />)}</div> }
 const EqPedal = () => { const { on, flip } = T.useEq(); return <article title="Shapes low, middle and high notes" className={`pedal eqp ${on ? 'on' : ''}`}><EqFaders /><h3>Equaliser</h3><i className="led" /><button className="stomp" aria-pressed={on} aria-label={`Equaliser ${on ? 'on' : 'off'}`} onClick={flip} /></article> }
@@ -23,7 +23,7 @@ const reveal = () => document.querySelector('.gmod:hover .gmod-body')?.scrollInt
 const GEq = () => { const { on, flip } = T.useEq(); return <div className={`gmod ${on ? 'on' : ''}`}><button className="gmod-head" role="switch" aria-checked={on} onClick={flip}><span>Equaliser</span><span className="switch"><motion.i layout transition={spring} /></span></button><AnimatePresence initial={false}>{on && <motion.div className="gmod-body" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }} onAnimationComplete={reveal}><EqFaders /></motion.div>}</AnimatePresence></div> }
 
 /* ---------- Amp head ---------- */
-function Valve({ i }: { i: number }) {
+export function Valve({ i }: { i: number }) {
   const r = useRef<SVGSVGElement>(null), w = useRef(0), calm = useCalm(), live = T.useLive() === 'live'
   // Valves warm up one after another when the amp goes live, then breathe with the playing.
   useFrame((dt, t) => { w.current += ((live ? 1 : 0) - w.current) * (1 - Math.exp(-dt * (live ? 1.6 - i * 0.22 : 2.4))); const f = calm ? 1 : 0.97 + 0.03 * Math.sin(t / 90 + i * 2); r.current?.style.setProperty('--g', (w.current * (calm ? 0.7 : 0.34 + fx.out * 0.66) * f).toFixed(3)) })
@@ -44,7 +44,7 @@ export function AmpLook() {
 }
 
 /* ---------- Studio ---------- */
-function Wave() {
+export function Wave() {
   const r = useRef<HTMLCanvasElement>(null), seen = useRef('')
   useFrame(() => { const c = r.current; if (!c) return; const d = devicePixelRatio, w = c.clientWidth, h = c.clientHeight, key = `${fx.head} ${w} ${h} ${d}`; if (key === seen.current) return; seen.current = key; if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d) } const g = c.getContext('2d')!; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h)
     const N = 256, bw = w / N, m = h / 2, col = getComputedStyle(c).color; g.fillStyle = col
@@ -62,7 +62,7 @@ export function StudioLook() {
 }
 
 /* ---------- Glass ---------- */
-function Orb() {
+export function Orb() {
   const r = useRef<HTMLCanvasElement>(null), p = useRef(0), sm = useRef(new Float32Array(64)), calm = useCalm()
   useFrame(dt => { const c = r.current; if (!c) return; const d = Math.min(2, devicePixelRatio), w = c.clientWidth, h = c.clientHeight; if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d) } const g = c.getContext('2d')!; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); p.current += dt * (calm ? 0.05 : 0.35 + fx.out * 1.4)
     const s = sm.current; for (let i = 0; i < 64; i++) { const v = Math.abs(fx.hist[(fx.head + 512 - 64 + i) % 512]); s[i] += (v - s[i]) * (1 - Math.exp(-dt * (v > s[i] ? 30 : 7))) }

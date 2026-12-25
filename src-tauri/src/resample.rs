@@ -47,29 +47,33 @@ pub fn offline(src: &[Fr], in_rate: f64, out_rate: f64) -> Vec<Fr> {
 /// Live input: pulls from the capture thread, converts sample rate and follows clock drift.
 pub struct InputSrc {
     cons: Consumer<Fr>, sinc: Sinc, made_for: f64, in_rate: f64, step: f64, in_period: f64, base_target: f64, bump: f64,
-    avg: f64, primed: bool, fade: f32, pub underruns: u32,
+    avg: f64, ask: f64, room: (f64, f64), primed: bool, fade: f32, pub underruns: u32,
 }
 impl InputSrc {
     pub fn new(cons: Consumer<Fr>, in_rate: f64, in_period: f64) -> Self {
-        InputSrc { cons, sinc: Sinc::new(in_rate, 48000.0), made_for: 48000.0, in_rate, step: 1.0, in_period, base_target: 0.0, bump: 0.0, avg: 0.0, primed: false, fade: 0.0, underruns: 0 }
+        InputSrc { cons, sinc: Sinc::new(in_rate, 48000.0), made_for: 48000.0, in_rate, step: 1.0, in_period, base_target: 0.0, bump: 0.0, avg: 0.0, ask: 0.0, room: (0.001, 0.015), primed: false, fade: 0.0, underruns: 0 }
     }
+    /// For outputs that take sound in big, uneven helpings, as Bluetooth does on a phone: keep more ready, and get there faster.
+    pub fn roomy(&mut self) { self.room = (0.004, 0.06) }
     /// Builds the filter for this output rate. Slow, so call it before handing the input to the audio thread.
     pub fn prepare(&mut self, out_rate: f64) { if (self.made_for - out_rate).abs() > 0.5 { self.sinc = Sinc::new(self.in_rate, out_rate); self.made_for = out_rate } }
     pub fn bump_ms(&self) -> f32 { (self.bump / self.in_rate * 1000.0) as f32 }
     pub fn configure(&mut self, out_rate: f64, out_period: f64, extra_ms: f64) {
         self.prepare(out_rate); self.step = self.in_rate / out_rate;
-        self.base_target = out_period * self.step + self.in_period * 0.5 + (0.001 + extra_ms * 0.001) * self.in_rate; self.primed = false; self.bump = 0.0;
+        self.base_target = out_period * self.step + self.in_period * 0.5 + (0.001 + extra_ms * 0.001) * self.in_rate; self.ask = out_period * self.step; self.primed = false; self.bump = 0.0;
     }
     fn target(&self) -> f64 { self.base_target + self.bump }
     pub fn latency_ms(&self) -> f32 { ((self.target() + self.in_period * 0.5 + TAPS as f64 / 2.0) / self.in_rate * 1000.0) as f32 }
     pub fn ended(&self) -> bool { self.cons.is_abandoned() && self.cons.is_empty() }
     pub fn pull(&mut self, out: &mut [Fr]) {
         let fill = self.cons.slots() as f64;
+        // The phone doesn't say how much Bluetooth takes at once, so the biggest helping so far decides how much to keep ready.
+        let ask = out.len() as f64 * self.step; if self.room.1 > 0.05 && ask > self.ask { self.base_target += ask - self.ask; self.ask = ask }
         if !self.primed {
             if fill < self.target() + self.in_period * 0.5 { out.fill([0.0; 2]); return }
             self.primed = true; self.fade = 0.0; self.avg = self.target();
         }
-        if fill > self.target() + self.in_period * 2.0 + self.in_rate * 0.02 {
+        if fill > self.target() + self.in_period * 2.0 + self.in_rate * (0.005 + self.room.1) {
             for _ in 0..(fill - self.target()) as usize { let _ = self.cons.pop(); }
             self.fade = 0.0; self.avg = self.target();
         }
@@ -83,7 +87,7 @@ impl InputSrc {
                     Err(_) => {
                         // Ran dry: go quiet, then restart with a slightly deeper buffer.
                         self.primed = false; self.sinc.frac = 0.0; if self.cons.is_abandoned() { out[i..].fill([0.0; 2]); return } { self.underruns += 1;
-                        self.bump = (self.bump + self.in_rate * 0.001).min(self.in_rate * 0.015); }
+                        self.bump = (self.bump + self.in_rate * self.room.0).min(self.in_rate * self.room.1); }
                         out[i..].fill([0.0; 2]); return;
                     }
                 }

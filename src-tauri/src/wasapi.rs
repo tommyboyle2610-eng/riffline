@@ -103,6 +103,8 @@ fn boost() {
 pub struct Stream<T> { stop: Arc<AtomicBool>, join: Option<JoinHandle<T>>, pub info: Info }
 impl<T> Stream<T> {
     pub fn finished(&self) -> bool { self.join.as_ref().map_or(true, |j| j.is_finished()) }
+    /// Windows' share is worked out from its buffer sizes instead.
+    pub fn lag(&self) -> Option<f32> { None }
     pub fn stop(mut self) -> Option<T> { self.stop.store(true, Ordering::Relaxed); self.join.take().and_then(|j| j.join().ok()) }
 }
 

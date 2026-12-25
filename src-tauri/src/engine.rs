@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub struct Status {
     pub inputs: Vec<Dev>, pub outputs: Vec<Dev>, pub input: Option<Dev>, pub output: Option<Dev>, pub live: bool, pub running: bool, pub out_running: bool,
     pub muted: bool, pub volume: f32, pub error: Option<String>, pub latency_ms: f32, pub in_rate: u32, pub out_rate: u32, pub low: bool, pub underruns: u32,
-    pub recording: bool, pub metro: bool, pub playing: Option<String>, pub play_secs: f32, pub ir_name: Option<String>, pub tuner: bool, pub feedback_risk: bool,
+    pub recording: bool, pub metro: bool, pub playing: Option<String>, pub play_secs: f32, pub ir_name: Option<String>, pub tuner: bool, pub feedback_risk: bool, /** Whether Riffline may listen to an input. Always true on a PC, where Windows says so when it opens one. */ pub mic: bool,
 }
 #[derive(Clone, Serialize)] #[serde(rename_all = "camelCase")]
 pub struct Meter { pub input: f32, pub l: f32, pub r: f32, pub gate: f32, pub limit: f32, pub wave: Vec<f32>, pub loop_state: u32, pub loop_pos: f32, pub loop_secs: f32, pub loop_turn: u32, pub loop_gone: bool, pub beat: u32, pub beat_in_bar: u32, pub rec_secs: f32, pub play_pos: f32, pub pitch: Option<Pitch> }
@@ -26,8 +26,13 @@ pub struct Engine {
     pub s: Settings, pub sh: Arc<Shared>, dirty: bool, tx: Producer<Msg>, gc: Consumer<Box<dyn Any + Send>>, vis: Consumer<f32>, tune: Consumer<f32>, tune_buf: Vec<f32>, pitch: Option<Pitch>, pitch_at: Instant,
     parked: Option<Box<Dsp>>, out: Option<(Stream<Box<Dsp>>, Dev)>, inp: Option<(Stream<Option<String>>, Dev)>, inputs: Vec<Dev>, outputs: Vec<Dev>,
     pub live: bool, muted: bool, metro: bool, error: Option<String>, in_retry: Instant, out_retry: Instant, seen_amp: bool, rec: Option<Recording>, playing: Option<(String, f32)>, ir: Option<(Vec<Fr>, u32, String)>, rate: f32, warm_until: Instant, tuning: bool, hidden: bool,
+    /** Phone only: the headphones in use, so losing them never moves the guitar to the speaker by itself. */ heard: Option<Dev>, resume: bool,
 }
-const MARGIN: f32 = 12.0;
+const PHONE: bool = cfg!(target_os = "android");
+/// The most spare time, in ms, Riffline will learn to keep for an uneven device. Bluetooth collects sound from a phone in big, uneven helpings.
+const MARGIN: f32 = if PHONE { 60.0 } else { 12.0 };
+#[cfg(target_os = "android")] fn allowed() -> bool { crate::phone::mic() }
+#[cfg(not(target_os = "android"))] fn allowed() -> bool { true }
 fn gain(v: f32) -> f32 { let v = v.clamp(0.0, 1.0); v * v }
 impl Engine {
     pub fn new(s: Settings) -> Self {
@@ -39,7 +44,7 @@ impl Engine {
     }
     fn parts(s: Settings, sh: Arc<Shared>, now: Instant) -> Self {
         let (tx, gc, vis, tune, d) = Self::make_dsp(&sh);
-        Engine { s, sh, dirty: false, tx, gc, vis, tune, tune_buf: vec![], pitch: None, pitch_at: now, parked: Some(d), out: None, inp: None, inputs: vec![], outputs: vec![], live: false, muted: false, metro: false, error: None, in_retry: now, out_retry: now, seen_amp: false, rec: None, playing: None, ir: None, rate: 48000.0, warm_until: now, tuning: false, hidden: false }
+        Engine { s, sh, dirty: false, tx, gc, vis, tune, tune_buf: vec![], pitch: None, pitch_at: now, parked: Some(d), out: None, inp: None, inputs: vec![], outputs: vec![], live: false, muted: false, metro: false, error: None, in_retry: now, out_retry: now, seen_amp: false, rec: None, playing: None, ir: None, rate: 48000.0, warm_until: now, tuning: false, hidden: false, heard: None, resume: false }
     }
     fn send(&mut self, m: Msg) { if let Some(d) = &mut self.parked { d.handle(m) } else { let _ = self.tx.push(m); } }
     fn apply_all(&mut self) { self.send(Msg::Chain(self.s.chain)); self.send(Msg::LoopVol(self.s.loop_vol)); self.send(Msg::TunerMute(self.s.tuner_mute)); self.send(Msg::Mute(self.muted)); self.send_metro(); self.send_volume(); }
@@ -57,8 +62,8 @@ impl Engine {
     pub fn set_mute(&mut self, m: bool) { self.muted = m; self.send(Msg::Mute(m)) }
     pub fn toggle_mute(&mut self) { self.set_mute(!self.muted) }
     pub fn set_chain(&mut self, c: settings::Chain) { self.s.chain = c.sane(); self.dirty = true; self.send(Msg::Chain(self.s.chain)) }
-    pub fn set_live(&mut self, l: bool) { self.live = l; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
-    pub fn select(&mut self, input: bool, id: Option<String>) { if input { self.s.input_id = id } else { self.s.output_id = id } self.dirty = true; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
+    pub fn set_live(&mut self, l: bool) { self.live = l; self.heard = None; self.resume = false; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
+    pub fn select(&mut self, input: bool, id: Option<String>) { if input { self.s.input_id = id } else { self.s.output_id = id; self.heard = None; if self.resume { self.resume = false; self.live = true } } self.dirty = true; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
     pub fn set_metro(&mut self, on: bool) { self.metro = on; self.send_metro(); self.reconcile() }
     pub fn metro_changed(&mut self) { self.dirty = true; self.send_metro() }
     pub fn looper(&mut self, c: LoopCmd) { if self.out.is_none() { self.warm_until = Instant::now() + Duration::from_secs(2); self.reconcile() } self.send(Msg::Loop(c)); }
@@ -69,7 +74,7 @@ impl Engine {
     pub fn loop_vol(&mut self) { self.dirty = true; let v = self.s.loop_vol.clamp(0.0, 1.0); self.send(Msg::LoopVol(v)) }
     /// The tuner can mute the guitar, so it only runs while its window can be seen.
     pub fn hidden(&mut self, h: bool) { self.hidden = h; self.tuner(self.tuning) }
-    fn margin(&mut self, d: &Dev) { let v = self.s.margins.get(&d.id).copied().unwrap_or(if d.virt { 3.0 } else { 0.0 }); self.sh.margin.set(v); self.sh.bump.set(0.0) }
+    fn margin(&mut self, d: &Dev) { let v = self.s.margins.get(&d.id).copied().unwrap_or(if PHONE && d.bluetooth { 10.0 } else if d.virt { 3.0 } else { 0.0 }); self.sh.margin.set(v); self.sh.bump.set(0.0) }
     fn learn(&mut self) { let b = self.sh.bump.get(); if let (true, Some((_, d))) = (b > 0.0, &self.out) { let v = (self.sh.margin.get() + b).min(MARGIN); if self.s.margins.get(&d.id).map_or(true, |o| v > *o + 0.1) { self.s.margins.insert(d.id.clone(), v); self.dirty = true } } }
     pub fn tuner(&mut self, on: bool) { self.tuning = on; let on = on && !self.hidden; self.sh.tuner.store(on, Relaxed); self.tune_buf.clear(); self.pitch = None; }
     pub fn tuner_mute(&mut self) { self.dirty = true; let m = self.s.tuner_mute; self.send(Msg::TunerMute(m)) }
@@ -104,13 +109,22 @@ impl Engine {
 
     pub fn refresh(&mut self) { match (wasapi::list(true), wasapi::list(false)) { (Ok(i), Ok(o)) => { self.inputs = i; self.outputs = o } (Err(e), _) | (_, Err(e)) => self.error = Some(e) } }
     pub fn tick(&mut self) {
-        self.refresh(); let amp = self.inputs.iter().any(|d| d.is_amp); if amp && !self.seen_amp && self.s.auto_connect { self.live = true; self.in_retry = Instant::now() } self.seen_amp = amp;
+        self.refresh(); let amp = self.inputs.iter().any(|d| d.is_amp); if amp && !self.seen_amp && self.s.auto_connect && !self.resume { self.live = true; self.in_retry = Instant::now() } self.seen_amp = amp;
         if self.sh.play_ended.load(Relaxed) { self.playing = None } if self.rec.as_ref().map_or(false, |r| r.failed()) { self.error = self.record(false).err() }
         self.learn(); self.reconcile(); self.collect(); if self.dirty { if let Err(e) = settings::save(&self.s) { self.error = Some(e) } self.dirty = false }
+    }
+    /// Like other music apps, everything stops when headphones disconnect. It carries on if they come back.
+    fn keep_private(&mut self) {
+        let speaker = |d: &Dev| d.id.starts_with("speaker:"); let Some(h) = self.heard.clone() else { return }; if speaker(&h) { return }
+        if self.outputs.iter().any(|d| d.id == h.id) || (self.resume && self.out_dev().is_some_and(|d| !speaker(&d))) { if self.resume { self.resume = false; self.live = true; self.error = None } return }
+        if self.outputs.is_empty() || !self.out_dev().is_some_and(|d| speaker(&d)) || self.resume { return }
+        self.resume = self.live; self.stop_in(); self.stop_out(); self.live = false; self.metro = false; self.send_metro(); self.send(Msg::Loop(LoopCmd::Stop)); self.send(Msg::Play(None)); self.playing = None; self.drain(); self.warm_until = Instant::now(); if !self.resume { self.heard = None }
+        self.error = Some(format!("{} disconnected, so the sound stopped. Turn it back on to use the speaker.", h.name));
     }
     pub fn reconcile(&mut self) {
         if self.inp.as_ref().map_or(false, |(s, _)| s.finished()) { let (s, _) = self.inp.take().unwrap(); self.error = s.stop().flatten(); self.send(Msg::Input(None)); self.in_retry = Instant::now() + Duration::from_millis(1200) }
         if self.out.as_ref().map_or(false, |(s, _)| s.finished()) { self.stop_out(); self.out_retry = Instant::now() + Duration::from_millis(800) }
+        if PHONE { self.keep_private() }
         let want_in = if self.live { self.in_dev() } else { None };
         if self.inp.as_ref().map(|(_, d)| &d.id) != want_in.as_ref().map(|d| &d.id) { self.stop_in() }
         let looping = !matches!(self.sh.loop_state.load(Relaxed), 0 | 4);
@@ -119,13 +133,13 @@ impl Engine {
         if let (Some(d), None) = (&want_out, &self.out) { if Instant::now() >= self.out_retry { if let Some(dsp) = self.parked.take() {
             self.margin(d);
             match wasapi::render(d.id.clone(), self.s.low_latency, self.s.extra_buffer.clamp(0.0, 40.0) as f64, dsp) {
-                Ok(s) => { let r = s.info.rate as f32; self.out = Some((s, d.clone())); self.error = None; if (r - self.rate).abs() > 0.5 { self.rate = r; self.send_ir() } self.send_volume() }
+                Ok(s) => { let r = s.info.rate as f32; self.out = Some((s, d.clone())); if !self.resume { self.heard = Some(d.clone()) } if PHONE { self.stop_in() } self.error = None; if (r - self.rate).abs() > 0.5 { self.rate = r; self.send_ir() } self.send_volume() }
                 Err((e, d)) => { self.error = Some(e); self.out_retry = Instant::now() + Duration::from_secs(3); match d { Some(d) => self.parked = Some(d), None => self.replace_dsp() } }
             }
         } } }
         if let (Some(d), None, true) = (&want_in, &self.inp, self.out.is_some()) { if Instant::now() >= self.in_retry {
             match wasapi::capture(d.id.clone(), self.s.low_latency) {
-                Ok((s, c)) => { let mut i = InputSrc::new(c, s.info.rate as f64, s.info.period as f64); i.prepare(self.rate as f64); if let Some((_, o)) = &self.out { let o = o.clone(); self.margin(&o) } self.sh.underruns.store(0, Relaxed); self.send(Msg::Input(Some(Box::new(i)))); self.inp = Some((s, d.clone())); self.error = None }
+                Ok((s, c)) => { let mut i = InputSrc::new(c, s.info.rate as f64, s.info.period as f64); i.prepare(self.rate as f64); if PHONE && self.out.as_ref().is_some_and(|(_, o)| o.bluetooth) { i.roomy() } if let Some((_, o)) = &self.out { let o = o.clone(); self.margin(&o) } self.sh.underruns.store(0, Relaxed); self.send(Msg::Input(Some(Box::new(i)))); self.inp = Some((s, d.clone())); self.error = None }
                 Err(e) => { self.error = Some(e); self.in_retry = Instant::now() + Duration::from_secs(3) }
             }
         } }
@@ -134,9 +148,9 @@ impl Engine {
     pub fn status(&self) -> Status {
         let (i, o) = (self.inp.as_ref(), self.out.as_ref()); let odev = self.out_dev(); let idev = self.in_dev(); let ms = |p: u32, r: u32| p as f32 / r.max(1) as f32 * 1000.0;
         Status { inputs: self.inputs.clone(), outputs: self.outputs.clone(), feedback_risk: odev.as_ref().map_or(false, |d| d.is_amp) || idev.as_ref().map_or(false, |d| !d.is_amp && !d.virt), input: idev, output: odev, live: self.live, running: i.is_some() && o.is_some(), out_running: o.is_some(), muted: self.muted, volume: self.volume(), error: self.error.clone(),
-            latency_ms: match (i, o) { (Some((a, _)), Some((b, _))) => (ms(a.info.period, a.info.rate) * 0.5 + self.sh.latency.get() + ms(b.info.period * 2, b.info.rate)).round(), _ => 0.0 },
+            latency_ms: match (i, o) { (Some((a, _)), Some((b, _))) => (ms(a.info.period, a.info.rate) * 0.5 + self.sh.latency.get() + b.lag().unwrap_or(ms(b.info.period * 2, b.info.rate))).round(), _ => 0.0 },
             in_rate: i.map_or(0, |x| x.0.info.rate), out_rate: o.map_or(0, |x| x.0.info.rate), low: i.map_or(false, |x| x.0.info.low) || o.map_or(false, |x| x.0.info.low), underruns: self.sh.underruns.load(Relaxed),
-            recording: self.rec.is_some(), metro: self.metro, playing: self.playing.as_ref().map(|p| p.0.clone()), play_secs: self.playing.as_ref().map_or(0.0, |p| p.1), ir_name: self.ir.as_ref().map(|i| i.2.clone()), tuner: self.sh.tuner.load(Relaxed) }
+            recording: self.rec.is_some(), metro: self.metro, playing: self.playing.as_ref().map(|p| p.0.clone()), play_secs: self.playing.as_ref().map_or(0.0, |p| p.1), ir_name: self.ir.as_ref().map(|i| i.2.clone()), tuner: self.sh.tuner.load(Relaxed), mic: allowed() }
     }
     pub fn meter(&mut self) -> Meter {
         let mut w = vec![]; while let Ok(x) = self.vis.pop() { w.push(x) }

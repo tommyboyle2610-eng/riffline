@@ -2,7 +2,6 @@
 use serde::Serialize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Media::Audio::*;
 
 const VOL: u32 = 0x1000_0000;
 const GLOBALS: u32 = 0x2000_0000;
@@ -30,35 +29,11 @@ fn parse(b: &[u8]) -> Result<(u8, Vec<u8>), String> {
     if b.len() < n + 7 || ck(&b[6..6 + n]) != b[6 + n] { return Err("damaged reply".into()) } Ok((b[2], b[6..6 + n].to_vec()))
 }
 
-struct Port { i: HMIDIIN, o: HMIDIOUT, bufs: Vec<(Box<MIDIHDR>, Box<[u8; 4096]>)>, k: usize }
-const HS: u32 = std::mem::size_of::<MIDIHDR>() as u32;
-fn is_port(n: &[u16]) -> bool { let e = n.iter().position(|c| *c == 0).unwrap_or(n.len()); String::from_utf16_lossy(&n[..e]).to_lowercase().contains("usb-midi") }
-fn find() -> Option<(u32, u32)> { unsafe {
-    let a: Vec<u32> = (0..midiInGetNumDevs()).filter(|i| { let mut c = MIDIINCAPSW::default(); midiInGetDevCapsW(*i as usize, &mut c, std::mem::size_of::<MIDIINCAPSW>() as u32) == 0 && { let n = c.szPname; is_port(&n) } }).collect();
-    let b: Vec<u32> = (0..midiOutGetNumDevs()).filter(|i| { let mut c = MIDIOUTCAPSW::default(); midiOutGetDevCapsW(*i as usize, &mut c, std::mem::size_of::<MIDIOUTCAPSW>() as u32) == 0 && { let n = c.szPname; is_port(&n) } }).collect();
-    if a.len() == 1 && b.len() == 1 { Some((a[0], b[0])) } else { None }
-} }
+/// The port itself: Windows' MIDI functions on a PC, Android's on a phone.
+#[cfg(windows)] use crate::winmidi::{find, Link}; #[cfg(target_os = "android")] use crate::phone::{find, Link};
+struct Port(Link);
 impl Port {
-    fn open(ids: (u32, u32)) -> Result<Port, u32> { unsafe {
-        let mut i = HMIDIIN::default(); let r = midiInOpen(&mut i, ids.0, None, None, MIDI_WAVE_OPEN_TYPE(0)); if r != 0 { return Err(r) }
-        let mut o = HMIDIOUT::default(); let r = midiOutOpen(&mut o, ids.1, None, None, MIDI_WAVE_OPEN_TYPE(0)); if r != 0 { midiInClose(i); return Err(r) }
-        let mut p = Port { i, o, bufs: vec![], k: 0 };
-        for _ in 0..8 { let mut d = Box::new([0u8; 4096]); let mut h = Box::new(MIDIHDR { lpData: windows::core::PSTR(d.as_mut_ptr()), dwBufferLength: 4096, ..Default::default() }); midiInPrepareHeader(i, &mut *h, HS); midiInAddBuffer(i, &mut *h, HS); p.bufs.push((h, d)) }
-        midiInStart(i); Ok(p)
-    } }
-    fn poll(&mut self) -> Option<Vec<u8>> { unsafe {
-        let (h, d) = &mut self.bufs[self.k]; if std::ptr::read_volatile(std::ptr::addr_of!(h.dwFlags)) & MHDR_DONE == 0 { return None }
-        let v = d[..h.dwBytesRecorded as usize].to_vec(); h.dwFlags &= !MHDR_DONE; h.dwBytesRecorded = 0; midiInAddBuffer(self.i, &mut **h, HS); self.k = (self.k + 1) % self.bufs.len(); Some(v)
-    } }
-    fn ask(&mut self, r: Req) -> Result<(u8, Vec<u8>), String> { unsafe {
-        while self.poll().is_some() {}
-        let mut m = enc(&frame(r)); let mut h = Box::new(MIDIHDR { lpData: windows::core::PSTR(m.as_mut_ptr()), dwBufferLength: m.len() as u32, dwBytesRecorded: m.len() as u32, ..Default::default() });
-        if midiOutPrepareHeader(self.o, &mut *h, HS) != 0 { return Err("the MIDI port closed".into()) }
-        let sent = midiOutLongMsg(self.o, &*h, HS); let end = Instant::now() + Duration::from_millis(600); let mut raw = vec![];
-        if sent == 0 { while Instant::now() < end { match self.poll() { Some(v) => { raw.extend(v); if raw.last() == Some(&0xF7) { break } } None => std::thread::sleep(Duration::from_millis(1)) } } }
-        while midiOutUnprepareHeader(self.o, &mut *h, HS) == MIDIERR_STILLPLAYING { midiOutReset(self.o); std::thread::sleep(Duration::from_millis(2)); if Instant::now() > end + Duration::from_secs(1) { std::mem::forget(h); std::mem::forget(m); return Err("the MIDI port is stuck".into()) } }
-        if sent != 0 { return Err("the MIDI port closed".into()) } if raw.is_empty() { return Err("no reply".into()) } parse(&dec(&raw))
-    } }
+    fn ask(&mut self, r: Req) -> Result<(u8, Vec<u8>), String> { let raw = self.0.swap(enc(&frame(r)))?; if raw.is_empty() { return Err("no reply".into()) } parse(&dec(&raw)) }
     fn read(&mut self, kind: u8, addr: u32, len: u32) -> Result<Vec<u8>, String> {
         let (c, p) = self.ask(Req::Read { kind, addr, len })?; let mut want = vec![kind]; want.extend(addr.to_le_bytes()); want.extend(&len.to_le_bytes()[..3]);
         if c != 0x23 || p.len() != 8 + len as usize || p[..8] != want[..] { return Err("mismatched reply".into()) } Ok(p[8..].to_vec())
@@ -77,7 +52,6 @@ impl Port {
     }
     fn volume(&mut self) -> Result<u16, String> { let b = self.read(4, VOL, 2)?; Ok(u16::from_le_bytes([b[0], b[1]])) }
 }
-impl Drop for Port { fn drop(&mut self) { unsafe { midiInReset(self.i); for (h, _) in &mut self.bufs { midiInUnprepareHeader(self.i, &mut **h, HS); } midiInClose(self.i); midiOutClose(self.o); } } }
 
 #[derive(Clone, Default, PartialEq, Serialize, Debug)] #[serde(rename_all = "camelCase")]
 pub struct AmpState { /** off, missing, busy, unknown, ready */ pub state: String, pub name: String, pub volume: u16, pub slot: u8 }
@@ -105,7 +79,7 @@ impl Amp {
                 if port.is_none() {
                     if Instant::now() < retry { continue } retry = Instant::now() + Duration::from_secs(2);
                     let Some(ids) = find() else { want = None; set(&mut cur, AmpState { state: "missing".into(), ..Default::default() }); continue };
-                    match Port::open(ids) {
+                    match Link::open(ids).map(Port) {
                         Err(_) => { want = None; set(&mut cur, AmpState { state: "busy".into(), ..Default::default() }); continue }
                         Ok(mut p) => match p.ask(Req::Identify) {
                             Ok((0x11, n)) if n.starts_with(b"AMP-SIM") => { let e = n.iter().position(|c| *c == 0).unwrap_or(n.len()); cur.name = String::from_utf8_lossy(&n[..e]).into(); port = Some(p); fails = 0 }
@@ -142,7 +116,7 @@ mod tests {
     }
     /// Needs the real amp sim: cargo test --lib on_the_device -- --ignored --nocapture. Switches its blocks off and back on.
     #[test] #[ignore] fn on_the_device() {
-        let mut p = Port::open(find().expect("no amp sim")).expect("port in use");
+        let mut p = Port(Link::open(find().expect("no amp sim")).ok().expect("port in use"));
         // Riffline may be sharing the port, so its replies can turn up here. Asking again sorts that out.
         fn again<T>(mut f: impl FnMut() -> Result<T, String>) -> T { let mut e = String::new(); for _ in 0..12 { match f() { Ok(v) => return v, Err(x) => { e = x; std::thread::sleep(Duration::from_millis(110)) } } } panic!("{e}") }
         let was = again(|| p.current()); again(|| p.edit(crate::trail::dry(was))); let off = again(|| p.current()); again(|| p.edit(was)); assert_eq!(off, crate::trail::dry(was)); assert_eq!(again(|| p.current()), was); println!("blocks off and back exactly");

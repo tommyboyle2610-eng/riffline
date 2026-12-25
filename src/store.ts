@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
-import { AmpState, Boot, Idea, News, call, Chain, Layer, Look, Meter, native, on, Preset, Settings, Status, win } from './api'
+import { AmpState, Boot, Idea, News, call, phone, Chain, Layer, Look, Meter, native, on, Preset, Settings, Status, win } from './api'
 
 export type Page = 'play' | 'stomp' | 'tuner' | 'looper' | 'metronome' | 'recordings' | 'presets' | 'settings'
 export interface State { settings: Settings; status: Status; presets: Preset[]; amp: AmpState; folder: string; layers: Layer[]; page: Page; draft: string; heard: boolean; asking: boolean; tour: boolean; gemini: boolean; update: News; version: string; made: { name: string; why: string } | null; gem: { busy: 'new' | 'change' | null; text: string; bad: string | null }; toast: { id: number; text: string; bad: boolean; action?: Action } | null }
@@ -46,7 +46,7 @@ export async function start() {
   let warned = false
   on('update', (u: News) => { const was = S.update.state; set({ update: u }); if (u.state === 'ready' && was !== 'ready') toast(`Riffline ${u.version} is ready`, false, { l: 'See update', f: () => act.page('settings') }) })
   on('ask-close', () => set({ asking: true }))
-  on('status', (s: Status) => { const swapped = !!s.input?.isAmp !== !!S.status.input?.isAmp; if (swapped) setTimeout(() => follow(S.settings.chain.mode)); if (!s.running && S.heard) set({ heard: false }); if (!warned && s.running && s.underruns >= 4 && !steady(S.settings)) { warned = true; toast('Hearing crackles?', false, { l: 'Fix crackling', f: () => act.steady(true) }) } if (s.error && s.error !== S.status.error) toast(s.error, true); set({ status: hold.volume ? { ...s, volume: S.status.volume } : s }) })
+  on('status', (s: Status) => { const swapped = !!s.input?.isAmp !== !!S.status.input?.isAmp; if (swapped) setTimeout(() => follow(S.settings.chain.mode)); if (!s.running && S.heard) set({ heard: false }); if (!warned && s.running && s.underruns >= 4 && !steady(S.settings)) { warned = true; toast('Hearing crackles?', false, { l: 'Fix crackling', f: () => act.steady(true) }) } if (s.error && s.error !== S.status.error && s.mic) toast(s.error, true); set({ status: hold.volume ? { ...s, volume: S.status.volume } : s }) })
   on('settings', ({ src, settings }: { src: string; settings: Settings }) => { if (src !== win.label) { look(settings.theme); set({ settings }) } })
   const ready = () => { if (S.amp.state === 'ready') follow(S.settings.chain.mode) }; setTimeout(ready, 0)
   on('amp', (amp: AmpState) => { const was = S.amp.state; set({ amp: hold.amp ? { ...amp, volume: S.amp.volume } : amp }); if (was !== 'ready') ready() })
@@ -72,7 +72,8 @@ export const current = (s: State) => s.presets.find(p => p.name === s.settings.p
 export const changed = (s: State) => { const p = current(s); return !!p && !same(p.chain, s.settings.chain) }
 const calm = () => S.settings.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches
 function transit(kind: 'look' | 'fade', go: () => void) { const d = document as any; if (!d.startViewTransition || calm()) return go(); document.documentElement.dataset.vt = kind; d.startViewTransition(go) }
-const look = (l: Look) => { document.documentElement.dataset.look = l }
+const BARS = { amp: '#0e1411', studio: '#19191b', glass: '#0c2027' }
+const look = (l: Look) => { document.documentElement.dataset.look = l; if (phone && native) call('bars', { color: BARS[l] }).catch(() => {}) }
 
 export const act = {
   page: (page: Page, draft = '') => set({ page, draft }),

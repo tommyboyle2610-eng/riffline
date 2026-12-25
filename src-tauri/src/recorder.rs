@@ -5,11 +5,16 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicU32, Ordering}, Arc};
 use std::time::Duration;
-use windows::Win32::System::SystemInformation::GetLocalTime;
 
-pub fn folder() -> PathBuf { dirs::audio_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Music")).join("Riffline") }
+/// Who to name when a file can't be changed.
+const OS: &str = if cfg!(windows) { "Windows" } else { "Your phone" };
+#[cfg(windows)] fn now() -> [i32; 6] { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(|x| x as i32) }
+#[cfg(target_os = "android")] fn now() -> [i32; 6] { unsafe { let s = libc::time(std::ptr::null_mut()); let mut t: libc::tm = std::mem::zeroed(); libc::localtime_r(&s, &mut t); [t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec] } }
+#[cfg(target_os = "android")] pub fn folder() -> PathBuf { crate::phone::music() }
+
+#[cfg(not(target_os = "android"))] pub fn folder() -> PathBuf { dirs::audio_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Music")).join("Riffline") }
 fn new_path() -> PathBuf {
-    let t = unsafe { GetLocalTime() }; let base = format!("Riff {:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let t = now(); let base = format!("Riff {:04}-{:02}-{:02} {:02}.{:02}.{:02}", t[0], t[1], t[2], t[3], t[4], t[5]);
     let mut p = folder().join(format!("{base}.wav")); let mut i = 2; while p.exists() { p = folder().join(format!("{base} ({i}).wav")); i += 1 } p
 }
 pub struct Recording { pub path: PathBuf, pub frames: Arc<AtomicU32>, pub rate: u32, join: std::thread::JoinHandle<Result<(), String>> }
@@ -57,12 +62,15 @@ fn rename_in(dir: &Path, path: &Path, name: &str) -> Result<String, String> {
     let stem = n.split('.').next().unwrap_or("").trim_end().to_uppercase(); if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()) { return Err("Windows keeps that name for itself. Pick another.".into()) }
     let old = p.file_stem().unwrap_or_default().to_string_lossy().to_string(); let to = p.with_file_name(format!("{n}.wav")); if n == old { return Ok(n.into()) }
     if to.exists() && !n.eq_ignore_ascii_case(&old) && n.to_lowercase() != old.to_lowercase() { return Err("Another recording already has that name.".into()) }
-    std::fs::rename(&p, &to).map_err(|_| "Windows couldn't rename it. Another program may be using it.")?; Ok(n.into())
+    std::fs::rename(&p, &to).map_err(|_| format!("{OS} couldn't rename it. Another program may be using it."))?; Ok(n.into())
 }
+/// The real path of one of the player's recordings.
+pub fn real(path: &Path) -> Result<PathBuf, String> { inside(&folder(), path) }
 pub fn rename(path: &Path, name: &str) -> Result<String, String> { rename_in(&folder(), path, name) }
 /// Moves a recording to the Recycle Bin, so it can still be restored from there. Windows asks first if it would have to delete it for good.
 pub fn delete(path: &Path) -> Result<(), String> { bin(&inside(&folder(), path)?) }
-fn bin(p: &Path) -> Result<(), String> {
+#[cfg(target_os = "android")] fn bin(p: &Path) -> Result<(), String> { std::fs::remove_file(p).map_err(|_| format!("{OS} couldn't delete it. Another app may be using it.")) }
+#[cfg(windows)] fn bin(p: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt; use windows::{core::PCWSTR, Win32::UI::Shell::*}; let s = p.as_os_str().to_string_lossy().trim_start_matches(r"\\?\").to_string(); let w: Vec<u16> = std::ffi::OsStr::new(&s).encode_wide().chain([0, 0]).collect();
     let mut o = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(w.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING).0 as u16, ..Default::default() };
     let r = unsafe { SHFileOperationW(&mut o) }; if r == 0 && !o.fAnyOperationsAborted.as_bool() && !p.exists() { Ok(()) } else { Err("Windows couldn't delete it. Another program may be using it.".into()) }

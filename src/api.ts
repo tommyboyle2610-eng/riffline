@@ -20,7 +20,7 @@ export interface Settings {
 export interface Dev { id: string; name: string; isDefault: boolean; bluetooth: boolean; isAmp: boolean; virt: boolean }
 export interface Status {
   inputs: Dev[]; outputs: Dev[]; input: Dev | null; output: Dev | null; live: boolean; running: boolean; outRunning: boolean; muted: boolean; volume: number; error: string | null
-  latencyMs: number; inRate: number; outRate: number; low: boolean; underruns: number; recording: boolean; metro: boolean; playing: string | null; playSecs: number; irName: string | null; tuner: boolean; feedbackRisk: boolean
+  latencyMs: number; inRate: number; outRate: number; low: boolean; underruns: number; recording: boolean; metro: boolean; playing: string | null; playSecs: number; irName: string | null; tuner: boolean; feedbackRisk: boolean; mic: boolean
 }
 export interface Pitch { hz: number; note: string; octave: number; cents: number }
 export interface Meter { input: number; l: number; r: number; gate: number; limit: number; wave: number[]; loopState: number; loopPos: number; loopSecs: number; loopTurn: number; loopGone: boolean; beat: number; beatInBar: number; recSecs: number; playPos: number; pitch: Pitch | null }
@@ -34,6 +34,11 @@ export interface Boot { update: News; version: string; gemini: boolean; settings
 
 export const native = '__TAURI_INTERNALS__' in window
 export const isMini = location.search.includes('mini')
+/** Riffline for Android. In a browser, ?phone shows the same layout. */
+export const phone = native ? /Android/.test(navigator.userAgent) : new URLSearchParams(location.search).has('phone')
+let buzzed = 0
+/** A small tap from the phone's motor. */
+export const buzz = (kind: 'on' | 'off' | 'edge' | 'tick') => { if (!phone || !native || performance.now() - buzzed < 45) return; buzzed = performance.now(); call('buzz', { kind }).catch(() => {}) }
 let mock: typeof import('./mock') | null = null
 export async function init() { if (!native) mock = await import('./mock') }
 export const call = <T = void>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => native ? invoke<T>(cmd, args) : mock!.call(cmd, args) as Promise<T>

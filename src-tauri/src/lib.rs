@@ -1,4 +1,7 @@
-pub mod amp; pub mod dsp; pub mod engine; pub mod recorder; pub mod resample; pub mod settings; pub mod trail; pub mod gemini; pub mod update; pub mod tuner; pub mod wasapi;
+pub mod amp; pub mod dsp; pub mod engine; pub mod recorder; pub mod resample; pub mod settings; pub mod trail; pub mod gemini; pub mod tuner;
+#[cfg(windows)] pub mod update; #[cfg(windows)] pub mod wasapi; #[cfg(windows)] pub mod winmidi;
+// On a phone, these stand in for the Windows ones under the same names.
+#[cfg(target_os = "android")] #[path = "update_phone.rs"] pub mod update; #[cfg(target_os = "android")] #[path = "aaudio.rs"] pub mod wasapi; #[cfg(target_os = "android")] pub mod phone;
 use amp::{Amp, Cmd};
 use engine::{Engine, Status};
 use serde::Serialize;
@@ -7,27 +10,28 @@ use trail::Trail;
 use settings::{Chain, Preset, Settings};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
-use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
-use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+#[cfg(desktop)] use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, WindowEvent};
+#[cfg(desktop)] use tauri_plugin_autostart::ManagerExt;
+#[cfg(desktop)] use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub struct App { eng: Arc<Mutex<Engine>>, amp: Amp, trail: Mutex<Trail>, presets: Mutex<Vec<Preset>>, quitting: AtomicBool, last: Mutex<Status> }
 type St<'a> = State<'a, App>;
 type R<T> = Result<T, String>;
 fn eng(a: &App) -> std::sync::MutexGuard<'_, Engine> { a.eng.lock().unwrap_or_else(|e| e.into_inner()) }
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]
-struct Boot { update: update::News, version: String, gemini: bool, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
+struct Boot { phone: bool, update: update::News, version: String, gemini: bool, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
 #[derive(Clone, Serialize)] struct Sync { src: String, settings: Settings }
 
 fn push(app: &AppHandle) { let a = app.state::<App>(); let s = eng(&a).status(); let mut l = a.last.lock().unwrap(); if *l != s { *l = s.clone(); drop(l); let _ = app.emit("status", s); } }
 fn sync(app: &AppHandle, src: &str) { let s = eng(&app.state::<App>()).s.clone(); let _ = app.emit("settings", Sync { src: src.into(), settings: s }); push(app) }
 fn all_presets(a: &App) -> Vec<Preset> { let mut v = settings::factory(); v.extend(a.presets.lock().unwrap().iter().cloned()); v }
 
-#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let e = eng(&a); Boot { update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: recorder::folder().to_string_lossy().into() } }
+#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let e = eng(&a); Boot { phone: cfg!(mobile), update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: if cfg!(mobile) { "Music, then Riffline".into() } else { recorder::folder().to_string_lossy().into() } } }
 #[tauri::command(async)] fn set_chain(w: WebviewWindow, a: St, chain: Chain, preset: Option<String>) { { let mut e = eng(&a); e.set_chain(chain); e.s.preset = preset; } sync(w.app_handle(), w.label()) }
 #[tauri::command(async)] fn set_volume(w: WebviewWindow, a: St, v: f32) { eng(&a).set_volume(v); push(w.app_handle()) }
 #[tauri::command(async)] fn set_mute(app: AppHandle, a: St, on: bool) { eng(&a).set_mute(on); push(&app) }
-#[tauri::command(async)] fn set_live(app: AppHandle, a: St, on: bool) { eng(&a).set_live(on); push(&app) }
+#[tauri::command(async)] fn set_live(app: AppHandle, a: St, on: bool) { #[cfg(mobile)] if on && !phone::mic() { let _ = phone::ask("mic", ""); } eng(&a).set_live(on); push(&app) }
 #[tauri::command(async)] fn select_device(app: AppHandle, a: St, input: bool, id: Option<String>) { eng(&a).select(input, id); sync(&app, "rust") }
 #[tauri::command(async)] fn set_metro(app: AppHandle, a: St, on: bool) { eng(&a).set_metro(on); push(&app) }
 #[tauri::command(async)] fn looper(app: AppHandle, a: St, cmd: String) -> R<()> { let c = match cmd.as_str() { "main" => dsp::LoopCmd::Main, "stop" => dsp::LoopCmd::Stop, "undo" => dsp::LoopCmd::Undo, "restore" => dsp::LoopCmd::Restore, "clear" => dsp::LoopCmd::Clear, _ => return Err("Unknown looper action.".into()) }; eng(&a).looper(c); push(&app); Ok(()) }
@@ -42,10 +46,21 @@ fn release(app: &AppHandle, a: &App, path: &str) -> R<()> { let mut e = eng(a); 
 #[tauri::command(async)] fn rename_recording(app: AppHandle, a: St, path: String, name: String) -> R<Vec<recorder::Item>> { release(&app, &a, &path)?; recorder::rename(path.as_ref(), &name)?; Ok(recorder::list()) }
 #[tauri::command(async)] fn delete_recording(app: AppHandle, a: St, path: String) -> R<Vec<recorder::Item>> { release(&app, &a, &path)?; recorder::delete(path.as_ref())?; Ok(recorder::list()) }
 #[tauri::command(async)] fn play(app: AppHandle, a: St, path: Option<String>) -> R<()> { let r = eng(&a).play(path); push(&app); r }
-#[tauri::command(async)] fn open_folder() -> R<()> { let f = recorder::folder(); std::fs::create_dir_all(&f).map_err(|e| e.to_string())?; std::process::Command::new("explorer.exe").arg(f).spawn().map(|_| ()).map_err(|e| e.to_string()) }
+#[cfg(mobile)] #[tauri::command(async)] fn open_folder() -> R<()> { Err("Open the Files app, then Music and Riffline.".into()) }
+/// Asks for the microphone, or opens the phone's settings if it has been refused for good.
+#[cfg(mobile)] #[tauri::command(async)] fn allow_mic() -> R<()> { phone::ask("mic", "").map(|_| ()) }
+#[cfg(desktop)] #[tauri::command(async)] fn allow_mic() {}
+/// A small tap from the phone's motor.
+#[cfg(mobile)] #[tauri::command(async)] fn buzz(kind: String) { let _ = phone::ask("buzz", &kind); }
+#[cfg(desktop)] #[tauri::command(async)] fn buzz(kind: String) { let _ = kind; }
+/// Opens the phone's share sheet for one recording.
+#[cfg(mobile)] #[tauri::command(async)] fn share_recording(path: String) -> R<()> { phone::ask("share", &recorder::real(path.as_ref())?.to_string_lossy()).map(|_| ()) }
+#[cfg(desktop)] #[tauri::command(async)] fn share_recording(path: String) -> R<()> { let _ = path; Err("Use Open folder instead.".into()) }
+#[cfg(desktop)] #[tauri::command(async)] fn open_folder() -> R<()> { let f = recorder::folder(); std::fs::create_dir_all(&f).map_err(|e| e.to_string())?; std::process::Command::new("explorer.exe").arg(f).spawn().map(|_| ()).map_err(|e| e.to_string()) }
 #[tauri::command(async)] fn pick_ir(app: AppHandle, a: St) -> R<Option<String>> {
-    use tauri_plugin_dialog::DialogExt; let Some(f) = app.dialog().file().add_filter("Cabinet impulse response", &["wav"]).blocking_pick_file() else { return Ok(None) };
-    let p = f.into_path().map_err(|e| e.to_string())?.to_string_lossy().to_string(); { let mut e = eng(&a); e.load_ir(&p)?; let mut c = e.s.chain; c.cab = 6; c.cab_on = true; e.set_chain(c); } sync(&app, "rust"); Ok(Some(p))
+    #[cfg(mobile)] let p = { let p = phone::ask("pick", "")?; if p.is_empty() { return Ok(None) } p };
+    #[cfg(desktop)] let p = { use tauri_plugin_dialog::DialogExt; let Some(f) = app.dialog().file().add_filter("Cabinet impulse response", &["wav"]).blocking_pick_file() else { return Ok(None) }; f.into_path().map_err(|e| e.to_string())?.to_string_lossy().to_string() };
+    { let mut e = eng(&a); e.load_ir(&p)?; let mut c = e.s.chain; c.cab = 6; c.cab_on = true; e.set_chain(c); } sync(&app, "rust"); Ok(Some(p))
 }
 #[tauri::command(async)] fn amp_volume(a: St, v: u16) { a.amp.send(Cmd::Volume(v)) }
 /// Keeps the amp sim in step with the signal path: its own sound for Direct and Effects, switched off under Riffline's amp. Nothing is saved to it.
@@ -55,12 +70,15 @@ fn follow(a: &App, mode: u8) -> R<()> {
     let old = t.text(); t.moved(&m); let new = t.text(); if new != old { settings::save_trail(new) } Ok(())
 }
 #[tauri::command(async)] fn amp_follow(a: St, mode: u8) -> R<()> { follow(&a, mode) }
-#[tauri::command] async fn update_check(app: AppHandle) { update::check(app).await }
-#[tauri::command(async)] fn update_install(app: AppHandle, a: St) -> R<()> { if eng(&a).recording() { return Err("Stop recording first, then update.".into()) } update::install(&app, || { a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown(); let_go(&app) }) }
+#[cfg(mobile)] #[tauri::command(async)] fn update_check(app: AppHandle) { update::check(&app) }
+#[cfg(mobile)] #[tauri::command(async)] fn update_install(app: AppHandle) -> R<()> { update::install(&app) }
+#[cfg(desktop)] #[tauri::command] async fn update_check(app: AppHandle) { update::check(app).await }
+#[cfg(desktop)] #[tauri::command(async)] fn update_install(app: AppHandle, a: St) -> R<()> { if eng(&a).recording() { return Err("Stop recording first, then update.".into()) } update::install(&app, || { a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown(); let_go(&app) }) }
 #[tauri::command(async)] fn gemini_key(key: Option<String>) -> R<bool> { match key { Some(k) => gemini::set_key(&k)?, None => gemini::forget_key() } Ok(gemini::key().is_some()) }
 /// With `change`, Gemini adjusts the current sound instead of starting a new one.
 #[tauri::command(async)] fn gemini_make(a: St, text: String, change: bool) -> R<gemini::Idea> { let (c, n) = { let e = eng(&a); (e.s.chain, e.s.preset.clone().unwrap_or_else(|| "Current sound".into())) }; gemini::make(&text, change.then_some((n.as_str(), &c))) }
-#[tauri::command] fn gemini_site() { let _ = std::process::Command::new("explorer").arg("https://aistudio.google.com/apikey").spawn(); }
+#[cfg(mobile)] #[tauri::command(async)] fn gemini_site() -> R<()> { phone::ask("open", "https://aistudio.google.com/apikey").map(|_| ()) }
+#[cfg(desktop)] #[tauri::command] fn gemini_site() { let _ = std::process::Command::new("explorer").arg("https://aistudio.google.com/apikey").spawn(); }
 #[tauri::command(async)] fn save_preset(a: St, name: String, amp_volume: Option<u16>) -> R<Vec<Preset>> {
     let name = settings::preset_name(&name)?;
     let c = { let mut e = eng(&a); e.s.preset = Some(name.clone()); e.touch(); e.s.chain }; { let mut p = a.presets.lock().unwrap(); p.retain(|x| !x.name.eq_ignore_ascii_case(&name)); p.push(Preset { name, style: "Yours".into(), chain: c, amp_volume: amp_volume.map(|v| v.min(100)), factory: false }); settings::save_presets(&p)?; } Ok(all_presets(&a))
@@ -75,9 +93,9 @@ fn follow(a: &App, mode: u8) -> R<()> {
     match key.as_str() {
         "theme" => { let t = value.as_str().filter(|t| ["amp", "studio", "glass"].contains(t)).ok_or_else(bad)?; eng(&a).s.theme = t.into() }
         "onboarded" => eng(&a).s.onboarded = b()?, "autoUpdate" => eng(&a).s.auto_update = b()?, "advanced" => eng(&a).s.advanced = b()?, "autoConnect" => eng(&a).s.auto_connect = b()?, "tray" => { let on = b()?; let mut e = eng(&a); e.s.tray = on; e.s.close_asked = true } "reduceMotion" => eng(&a).s.reduce_motion = b()?,
-        "mini" => { let on = b()?; eng(&a).s.mini = on; show_mini(app, on) }
-        "hotkeys" => { let on = b()?; hotkeys(app, on)?; eng(&a).s.hotkeys = on }
-        "autostart" => { let on = b()?; let l = app.autolaunch(); if on { l.enable().map_err(|e| format!("Windows didn't accept the startup setting: {e}"))? } else if l.is_enabled().unwrap_or(false) { l.disable().map_err(|e| format!("Windows didn't accept the startup setting: {e}"))? } eng(&a).s.autostart = on }
+        #[cfg(desktop)] "mini" => { let on = b()?; eng(&a).s.mini = on; show_mini(app, on) }
+        #[cfg(desktop)] "hotkeys" => { let on = b()?; hotkeys(app, on)?; eng(&a).s.hotkeys = on }
+        #[cfg(desktop)] "autostart" => { let on = b()?; let l = app.autolaunch(); if on { l.enable().map_err(|e| format!("Windows didn't accept the startup setting: {e}"))? } else if l.is_enabled().unwrap_or(false) { l.disable().map_err(|e| format!("Windows didn't accept the startup setting: {e}"))? } eng(&a).s.autostart = on }
         "ampControl" => { let on = b()?; a.amp.send(Cmd::Enable(on)); eng(&a).s.amp_control = on }
         "steady" => { let on = b()?; let mut e = eng(&a); e.s.low_latency = !on; e.s.extra_buffer = if on { 10.0 } else { 0.0 }; e.restart() }
         "lowLatency" => { let on = b()?; let mut e = eng(&a); e.s.low_latency = on; e.restart() } "extraBuffer" => { let v = f(0.0, 40.0)?; let mut e = eng(&a); e.s.extra_buffer = v; e.restart() }
@@ -91,22 +109,54 @@ fn follow(a: &App, mode: u8) -> R<()> {
 #[tauri::command(async)] fn close_choice(w: WebviewWindow, a: St, keep: bool) { { let mut e = eng(&a); e.s.tray = keep; e.s.close_asked = true; e.touch() } if keep { hide_main(w.app_handle()); sync(w.app_handle(), "rust") } else { quit_app(w.app_handle()) } }
 #[tauri::command] fn show_main(app: AppHandle) { open_main(&app) }
 #[tauri::command] fn quit(app: AppHandle) { quit_app(&app) }
-#[tauri::command] fn ready(w: WebviewWindow, a: St) { if w.label() == "main" && !std::env::args().any(|x| x == "--hidden") { let _ = w.show(); let _ = w.set_focus(); } let mini = eng(&a).s.mini; if w.label() == "mini" && mini { show_mini(w.app_handle(), true) } }
+#[cfg(mobile)] #[tauri::command(async)] fn ready() { let _ = phone::ask("ready", ""); }
+/// The colour behind the phone's status bar, to match the look.
+#[cfg(mobile)] #[tauri::command(async)] fn bars(color: String) { let _ = phone::ask("bars", &color); }
+#[cfg(desktop)] #[tauri::command(async)] fn bars(color: String) { let _ = color; }
+#[cfg(desktop)] #[tauri::command] fn ready(w: WebviewWindow, a: St) { if w.label() == "main" && !std::env::args().any(|x| x == "--hidden") { let _ = w.show(); let _ = w.set_focus(); } let mini = eng(&a).s.mini; if w.label() == "mini" && mini { show_mini(w.app_handle(), true) } }
 
-fn hide_main(app: &AppHandle) { if let Some(w) = app.get_webview_window("main") { let _ = w.hide(); } eng(&app.state::<App>()).hidden(true); push(app) }
-fn open_main(app: &AppHandle) { eng(&app.state::<App>()).hidden(false); if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); } }
-fn show_mini(app: &AppHandle, on: bool) { if let Some(w) = app.get_webview_window("mini") { if on { if let Ok(Some(m)) = app.primary_monitor() { let (s, k) = (m.size(), m.scale_factor()); let _ = w.set_position(tauri::PhysicalPosition::new(s.width as i32 - (364.0 * k) as i32, s.height as i32 - (190.0 * k) as i32)); } let _ = w.show(); } else { let _ = w.hide(); } } }
-fn quit_app(app: &AppHandle) { let a = app.state::<App>(); a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown();
+/// Whether the interface can be seen, so the tuner and meters rest when it can't.
+#[cfg(mobile)] fn hide_main(_: &AppHandle) {}
+#[cfg(mobile)] fn open_main(_: &AppHandle) {}
+#[cfg(mobile)] fn quit_app(_: &AppHandle) { leave(); let _ = phone::ask("quit", ""); }
+#[cfg(mobile)] static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+#[cfg(mobile)] pub(crate) fn seen(on: bool) { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { eng(&h.state::<App>()).hidden(!on); push(&h) }); } }
+#[cfg(mobile)] pub(crate) fn busy() -> i32 { APP.get().map_or(0, |h| { let s = h.state::<App>().last.lock().unwrap_or_else(|e| e.into_inner()).clone(); (s.out_running || s.running) as i32 | (s.recording as i32) << 1 }) }
+/// The player has just allowed the microphone, so start listening.
+#[cfg(mobile)] pub(crate) fn allowed() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { eng(&h.state::<App>()).set_live(true); push(&h) }); } }
+/// Everything that makes sound stops, from the notification's button.
+#[cfg(mobile)] pub(crate) fn silence() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { { let a = h.state::<App>(); let mut e = eng(&a); let _ = e.record(false); e.set_metro(false); e.looper(dsp::LoopCmd::Stop); let _ = e.play(None); e.set_live(false) } push(&h) }); } }
+/// Saves everything and gives the amp sim its own sound back before Android closes the app. A second caller waits for the first, so nothing ends the app halfway.
+#[cfg(mobile)] pub(crate) fn leave() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| if let Some(h) = APP.get() { let a = h.state::<App>(); a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown(); let_go(h) }) }
+#[cfg(desktop)] fn hide_main(app: &AppHandle) { if let Some(w) = app.get_webview_window("main") { let _ = w.hide(); } eng(&app.state::<App>()).hidden(true); push(app) }
+#[cfg(desktop)] fn open_main(app: &AppHandle) { eng(&app.state::<App>()).hidden(false); if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); } }
+#[cfg(desktop)] fn show_mini(app: &AppHandle, on: bool) { if let Some(w) = app.get_webview_window("mini") { if on { if let Ok(Some(m)) = app.primary_monitor() { let (s, k) = (m.size(), m.scale_factor()); let _ = w.set_position(tauri::PhysicalPosition::new(s.width as i32 - (364.0 * k) as i32, s.height as i32 - (190.0 * k) as i32)); } let _ = w.show(); } else { let _ = w.hide(); } } }
+#[cfg(desktop)] fn quit_app(app: &AppHandle) { let a = app.state::<App>(); a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown();
     // Give the amp sim its own sound back and let go of it before the app ends.
     let app = app.clone(); std::thread::spawn(move || { let_go(&app); app.exit(0) }); }
 fn let_go(app: &AppHandle) { let a = app.state::<App>(); if a.amp.get().state == "ready" { let _ = follow(&a, 0); } a.amp.close() }
-fn hotkeys(app: &AppHandle, on: bool) -> R<()> {
+#[cfg(desktop)] fn hotkeys(app: &AppHandle, on: bool) -> R<()> {
     let g = app.global_shortcut(); let _ = g.unregister_all(); if !on { return Ok(()) }
     for k in ["ctrl+alt+m", "ctrl+alt+r"] { if g.register(k).is_err() { let _ = g.unregister_all(); return Err(format!("Another program already uses {}.", if k.ends_with('m') { "Ctrl+Alt+M" } else { "Ctrl+Alt+R" })) } } Ok(())
 }
-fn toggle_record(app: &AppHandle) { let a = app.state::<App>(); let r = { let mut e = eng(&a); let on = !e.recording(); e.record(on) }; push(app); match r { Ok(Some(n)) => { let _ = app.emit("saved", n); } Err(e) => { let _ = app.emit("problem", e); } _ => {} } }
+#[cfg(desktop)] fn toggle_record(app: &AppHandle) { let a = app.state::<App>(); let r = { let mut e = eng(&a); let on = !e.recording(); e.record(on) }; push(app); match r { Ok(Some(n)) => { let _ = app.emit("saved", n); } Err(e) => { let _ = app.emit("problem", e); } _ => {} } }
 
-pub fn run() {
+#[cfg(mobile)] #[tauri::mobile_entry_point] fn start() { run() }
+#[cfg(mobile)] pub fn run() {
+    let s = settings::load(); let amp_on = s.amp_control;
+    tauri::Builder::default().setup(move |app| {
+        let h = app.handle().clone(); let h2 = h.clone(); let amp = Amp::start(amp_on, move |s| { let _ = h2.emit("amp", s); }); app.manage(update::Updates::default());
+        let e = Arc::new(Mutex::new(Engine::new(s))); app.manage(App { eng: e.clone(), amp, trail: Mutex::new(Trail::from(&settings::load_trail())), presets: Mutex::new(settings::load_presets()), quitting: AtomicBool::new(false), last: Mutex::new(Status::default()) }); let _ = APP.set(h.clone());
+        for c in app.config().app.windows.clone() { tauri::WebviewWindowBuilder::from_config(app.handle(), &c)?.build()?; }
+        let (e1, h1) = (e.clone(), h.clone()); std::thread::spawn(move || loop { e1.lock().unwrap_or_else(|e| e.into_inner()).tick(); push(&h1); std::thread::sleep(Duration::from_millis(900)) });
+        let (mut seen, h3) = (vec![], h.clone()); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(33)); let (m, ly) = { let mut g = e.lock().unwrap_or_else(|e| e.into_inner()); (g.meter(), g.layers()) }; if ly != seen { let _ = h3.emit("layers", ly.clone()); seen = ly } if phone::VISIBLE.load(Ordering::Relaxed) { let _ = h3.emit("meter", m); } });
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(8)); loop { if eng(&h.state::<App>()).s.auto_update { update::check(&h) } std::thread::sleep(Duration::from_secs(12 * 3600)) } });
+        Ok(())
+    })
+    .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, share_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, rename_preset, delete_preset, set_option, show_main, quit, ready, bars, allow_mic, buzz])
+    .build(tauri::generate_context!()).expect("Riffline couldn't start").run(|_, e| if let tauri::RunEvent::Exit = e { leave() });
+}
+#[cfg(desktop)] pub fn run() {
     let s = settings::load(); let (amp_on, keys) = (s.amp_control, s.hotkeys);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_main(app)))
@@ -137,6 +187,6 @@ pub fn run() {
             let app = w.app_handle(); let a = app.state::<App>(); if a.quitting.load(Ordering::Relaxed) { return } api.prevent_close();
             if w.label() == "mini" { { let mut e = eng(&a); e.s.mini = false; e.touch(); } let _ = w.hide(); sync(app, "rust") } else { let (tray, asked) = { let e = eng(&a); (e.s.tray, e.s.close_asked || !e.s.onboarded) }; if !tray { quit_app(app) } else if asked { hide_main(app) } else { let _ = app.emit("ask-close", ()); } }
         })
-        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, rename_preset, delete_preset, set_option, show_main, quit, ready])
+        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, share_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, rename_preset, delete_preset, set_option, show_main, quit, ready, bars, allow_mic, buzz])
         .run(tauri::generate_context!()).expect("Riffline couldn't start");
 }

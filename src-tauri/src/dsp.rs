@@ -465,6 +465,17 @@ mod tests {
             assert!((g - 1.0).abs() < 0.02, "gain {g} at {inr}->{outr}"); assert_eq!(r.sh.underruns.load(Relaxed), 0);
         }
     }
+    /// Bluetooth on a phone may ask for up to 100 ms at once, in uneven turns. It has to settle quickly and then stay clean.
+    #[test] fn big_uneven_helpings_settle() {
+        for (ask, burst) in [(960usize, 192usize), (1920, 192), (2880, 480), (3840, 960), (4800, 960), (4800, 192)] {
+            let (m, rx) = RingBuffer::new(256); let (gp, _g) = RingBuffer::new(256); let (vp, _v) = RingBuffer::new(64); let (tp, _t) = RingBuffer::new(64); let sh = Arc::new(Shared::default()); let _m = m;
+            let mut d = Dsp::new(rx, gp, sh.clone(), vp, tp); d.set_rate(48000.0, 960.0, 0.0); sh.margin.set(10.0); let (mut inp, c) = RingBuffer::new(200_000); let mut i = InputSrc::new(c, 48000.0, burst as f64); i.roomy(); d.handle(Msg::Input(Some(Box::new(i))));
+            // Time runs in 1 ms steps. The input arrives in bursts, and every other request comes 8 ms late.
+            let (mut early, mut last, mut turn, mut next) = (0, 0, 0usize, 0usize);
+            for ms in 0..20_000usize { if ms * 48 % burst < 48 { for _ in 0..burst { let _ = inp.push([0.1; 2]); } } if ms >= next { let mut b = vec![[0.0; 2]; ask]; d.process(&mut b); turn += 1; next = turn * ask / 48 + if turn % 2 == 1 { 8 } else { 0 } } if ms == 4000 { early = sh.underruns.load(Relaxed) } last = sh.underruns.load(Relaxed) }
+            assert!(last == early && early <= 25, "asking for {ask} with bursts of {burst}: {early} gaps while settling, then {}", last - early);
+        }
+    }
     #[test] fn every_preset_is_finite_limited_and_similar_in_level() {
         for p in crate::settings::factory() {
             let mut r = rig(48000.0, 48000.0); r.d.handle(Msg::Chain(p.chain)); let o = play(&mut r, 48000.0, 3.0, |i| pluck(i, 48000.0, 0.22));

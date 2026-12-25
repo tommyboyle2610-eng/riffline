@@ -101,7 +101,8 @@ pub fn save_trail(s: String) { let _ = write("amp-trail.json", s); }
 pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<Vec<u8>> { if s.len() % 2 != 0 || !s.is_ascii() { return None } (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect() }
 
-pub fn dir() -> PathBuf {
+#[cfg(target_os = "android")] pub fn dir() -> PathBuf { crate::phone::files() }
+#[cfg(not(target_os = "android"))] pub fn dir() -> PathBuf {
     // RIFFLINE_DATA lets a test copy keep its files away from the real ones.
     let d = std::env::var_os("RIFFLINE_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Riffline"));
     let _ = std::fs::create_dir_all(&d); d

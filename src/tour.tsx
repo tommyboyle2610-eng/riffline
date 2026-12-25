@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { useCalm } from './controls'
+import { phone } from './api'
 import { act, useS } from './store'
 
 type Box = { x: number; y: number; w: number; h: number }
@@ -18,6 +19,17 @@ const steps = (adv: boolean, auto: boolean): Step[] => [
   { t: 'Add effects', d: `Click an effect to switch it on, then drag its ${adv ? 'knobs' : 'knob'}. Double-click a knob to reset it.`, at: { amp: '.pedals', studio: '.strips', glass: '.gright' } },
   { t: 'Tune up, loop and record', d: 'The tuner, looper and metronome are here. In the looper, press Space to record, then again to repeat it, and keep adding layers.', at: { amp: '.nav', studio: '.nav', glass: '.nav' } },
   { t: adv ? 'Want fewer controls?' : 'Want more control?', d: 'Simple shows the main controls and Advanced shows every setting. Switch whenever you like. To see this tour again, open Settings.', at: { amp: '.bar-end .segment', studio: '.bar-end .segment', glass: '.bar-end .segment' } },
+]
+
+const all = (s: string) => ({ amp: s, studio: s, glass: s })
+const phoneSteps = (adv: boolean, auto: boolean): Step[] => [
+  { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} Tap here to turn the sound on or off.`, at: all('.power') },
+  { t: 'Choose where you hear it', d: 'Tap to switch between Bluetooth, wired headphones and your phone\'s speaker, and to see the lag.', at: all('.out') },
+  { t: 'Pick a sound', d: 'Swipe the name, or tap an arrow, to try the next one. Change anything you like, then tap Save to keep it.', at: all('.hero') },
+  { t: 'Shape your tone', d: `${adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp.'} Slide a knob sideways to turn it, or tap it for an exact value.`, at: all('.amp-card') },
+  { t: 'Add effects', d: 'Tap one to switch it on or off. Tap its sliders to adjust it.', at: all('.tiles') },
+  { t: 'Volume and recording', d: 'These stay here on every page. The red button records what you hear.', at: all('.vol') },
+  { t: 'Pedals, loops and more', d: 'The tuner, metronome, recordings and settings are under More. You can switch to Advanced controls in Settings, and see this tour again.', at: all('.tabs') },
 ]
 
 /** Outline of everything a stop points at, cut to the part that's actually on screen. */
@@ -42,9 +54,9 @@ function place(b: Box | null, w: number, h: number) {
 export function Tour() {
   const look = useS(s => s.settings.theme), adv = useS(s => s.settings.advanced), auto = useS(s => s.settings.autoConnect), calm = useCalm()
   const [n, setN] = useState(0), [box, setBox] = useState<Box | null>(null), [pos, setPos] = useState<{ x: number; y: number } | null>(null), card = useRef<HTMLDivElement>(null), next = useRef<HTMLButtonElement>(null)
-  const list = steps(adv, auto), s = list[n], last = n === list.length - 1, sel = s.at[look], end = () => act.tour(false), go = (d: number) => n + d >= list.length ? end() : setN(Math.max(0, n + d))
+  const list = (phone ? phoneSteps : steps)(adv, auto), s = list[n], last = n === list.length - 1, sel = s.at[look], end = () => act.tour(false), go = (d: number) => n + d >= list.length ? end() : setN(Math.max(0, n + d))
   const fit = useCallback(() => { const b = measure(sel), c = card.current; setBox(b); if (c) setPos(place(b, c.offsetWidth, c.offsetHeight)) }, [sel])
-  useLayoutEffect(() => { document.querySelector(sel)?.scrollIntoView({ block: 'nearest' }); fit(); next.current?.focus({ preventScroll: true })
+  useLayoutEffect(() => { const el = document.querySelector(sel), pg = el?.closest('.ph-page'); if (!phone) el?.scrollIntoView({ block: 'nearest' }); else if (el && pg) { const a = el.getBoundingClientRect(), b = pg.getBoundingClientRect(); pg.scrollTop += a.top + a.height / 2 - b.top - b.height / 2 } fit(); next.current?.focus({ preventScroll: true })
     // The page behind may still be settling into place.
     const t = [120, 300, 600].map(ms => setTimeout(fit, ms)); addEventListener('resize', fit); return () => { t.forEach(clearTimeout); removeEventListener('resize', fit) } }, [fit, n])
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') end(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else return; e.preventDefault() }; addEventListener('keydown', f); return () => removeEventListener('keydown', f) })

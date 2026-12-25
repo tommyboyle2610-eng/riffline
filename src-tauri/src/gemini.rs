@@ -4,7 +4,7 @@ use crate::settings::Chain;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{sync::mpsc, time::{Duration, Instant}};
-use windows::{core::{HSTRING, PWSTR}, Win32::Security::Credentials::*};
+#[cfg(windows)] use windows::{core::{HSTRING, PWSTR}, Win32::Security::Credentials::*};
 
 const URL: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
 /// The first is the best at this. The others are asked too when it's slow, overloaded or over its limit.
@@ -12,15 +12,21 @@ const MODELS: [&str; 3] = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-
 const AMPS: [&str; 8] = ["Glass", "Tweed", "Chime", "Stack", "Lead", "Monolith", "Low End", "Hollow"];
 const CABS: [&str; 6] = ["Open 1x12", "Vintage 2x12", "Closed 4x12", "Modern 4x12", "Bass 8x10", "Flat speaker"];
 
-fn target() -> HSTRING { HSTRING::from(if std::env::var_os("RIFFLINE_DATA").is_some() { "Riffline Gemini key (test)" } else { "Riffline Gemini key" }) }
-pub fn key() -> Option<String> { unsafe { let mut p = std::ptr::null_mut(); CredReadW(&target(), CRED_TYPE_GENERIC, None, &mut p).ok()?; let c = &*p; let b = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec(); CredFree(p as _); String::from_utf8(b).ok().filter(|k| !k.is_empty()) } }
+#[cfg(windows)] fn target() -> HSTRING { HSTRING::from(if std::env::var_os("RIFFLINE_DATA").is_some() { "Riffline Gemini key (test)" } else { "Riffline Gemini key" }) }
+/// On a phone, `Native.kt` keeps the key encrypted with one from Android's Keystore.
+#[cfg(target_os = "android")] pub fn key() -> Option<String> { crate::phone::ask("key-get", "").ok().filter(|k| !k.is_empty()) }
+#[cfg(target_os = "android")] pub fn forget_key() { let _ = crate::phone::ask("key-set", ""); }
+#[cfg(target_os = "android")] fn store(k: &str) -> Result<(), String> { crate::phone::ask("key-set", k).map(|_| ()) }
+#[cfg(windows)] pub fn key() -> Option<String> { unsafe { let mut p = std::ptr::null_mut(); CredReadW(&target(), CRED_TYPE_GENERIC, None, &mut p).ok()?; let c = &*p; let b = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec(); CredFree(p as _); String::from_utf8(b).ok().filter(|k| !k.is_empty()) } }
 pub fn set_key(k: &str) -> Result<(), String> {
-    let k = k.trim(); if k.len() < 20 || k.len() > 400 || !k.bytes().all(|b| b.is_ascii_graphic()) { return Err("That doesn't look like a Gemini key. Copy the whole key and paste it again.".into()) }
+    let k = k.trim(); if k.len() < 20 || k.len() > 400 || !k.bytes().all(|b| b.is_ascii_graphic()) { return Err("That doesn't look like a Gemini key. Copy the whole key and paste it again.".into()) } store(k)
+}
+#[cfg(windows)] fn store(k: &str) -> Result<(), String> {
     let (mut t, mut b, mut u): (Vec<u16>, Vec<u8>, Vec<u16>) = (target().iter().copied().chain([0]).collect(), k.as_bytes().to_vec(), "Riffline\0".encode_utf16().collect());
     let c = CREDENTIALW { Type: CRED_TYPE_GENERIC, TargetName: PWSTR(t.as_mut_ptr()), UserName: PWSTR(u.as_mut_ptr()), CredentialBlob: b.as_mut_ptr(), CredentialBlobSize: b.len() as u32, Persist: CRED_PERSIST_LOCAL_MACHINE, ..Default::default() };
     unsafe { CredWriteW(&c, 0) }.map_err(|_| "Windows couldn't store the key.".into())
 }
-pub fn forget_key() { unsafe { let _ = CredDeleteW(&target(), CRED_TYPE_GENERIC, None); } }
+#[cfg(windows)] pub fn forget_key() { unsafe { let _ = CredDeleteW(&target(), CRED_TYPE_GENERIC, None); } }
 
 /// One number the model can set: name in the reply, lowest, highest, what it does, and the matching knob.
 type Knob = (&'static str, f32, f32, &'static str, fn(&mut Chain) -> &mut f32);
@@ -92,9 +98,13 @@ fn text(v: &Value) -> String {
     let t: String = v["steps"].as_array().into_iter().flatten().filter(|s| s["type"] == "model_output").flat_map(|s| s["content"].as_array().into_iter().flatten()).filter_map(|c| c["text"].as_str()).collect();
     if t.is_empty() { v["output_text"].as_str().unwrap_or("").into() } else { t }
 }
+pub fn agent(secs: u64) -> ureq::Agent {
+    #[cfg(windows)] let t = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build(); #[cfg(not(windows))] let t = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).root_certs(ureq::tls::RootCerts::WebPki).build();
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).tls_config(t).build().into()
+}
 enum Fail { Busy, Slow, /** This model can't be used now */ Out(String), Told(String) }
 fn call(url: &str, key: &str, body: &Value) -> Result<String, Fail> {
-    use Fail::*; let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false).tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).build().into();
+    use Fail::*; let a = agent(60);
     let mut r = a.post(url).header("x-goog-api-key", key).header("Api-Revision", "2026-05-20").send_json(body).map_err(|e| match e { ureq::Error::Timeout(_) => Slow, _ => Told("Couldn't reach Gemini. Check your internet connection.".into()) })?;
     let s = r.status().as_u16(); let v: Value = r.body_mut().read_json().unwrap_or(Value::Null);
     // Google sometimes wraps an error in a list, with the name under "status" and a number under "code".

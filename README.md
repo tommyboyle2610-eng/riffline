@@ -6,15 +6,37 @@
 
 **Plug in your USB amp sim, pick your headphones and play.**
 
-A free guitar app for Windows, with its own amps, pedals, looper and tuner.
+A free guitar app for Windows and Android, with its own amps, pedals, looper and tuner.
 
-[**Download Riffline for Windows**](https://github.com/tommyboyle2610-eng/riffline/releases/latest/download/Riffline-Setup.exe)
+[**Download for Windows**](https://github.com/tommyboyle2610-eng/riffline/releases/latest/download/Riffline-Setup.exe) &nbsp;&nbsp; [**Download for Android**](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.0.0/Riffline-Android.apk)
 
-[What's new](https://github.com/tommyboyle2610-eng/riffline/releases) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [Questions](#questions)
+[What's new](https://github.com/tommyboyle2610-eng/riffline/releases) &nbsp;&nbsp; [Set up](#set-up) &nbsp;&nbsp; [Bluetooth delay](#bluetooth-delay) &nbsp;&nbsp; [Troubleshooting](#troubleshooting)
 
-<img src="docs/studio.webp" width="900" alt="Riffline's Play page in the Studio look, with a live waveform above the amp knobs and effects">
+<img src="docs/studio.webp" width="900" alt="Riffline's Play page on Windows in the Studio look, with a live waveform above the amp knobs and effects">
 
 </div>
+
+## On your phone
+
+<p align="center">
+<img src="docs/phone-play.webp" width="160" alt="Play page on a phone">
+<img src="docs/phone-amp.webp" width="160" alt="Amp head look on a phone">
+<img src="docs/phone-stomp.webp" width="160" alt="Pedals page on a phone">
+<img src="docs/phone-looper.webp" width="160" alt="Looper on a phone">
+<img src="docs/phone-glass.webp" width="160" alt="Glass look on a phone">
+</p>
+
+Plug the amp sim into your phone's USB-C port and Riffline looks for it by itself. It's laid out for one hand, with the volume, mute and record buttons on every page.
+
+- **Change sounds** by swiping the name at the top.
+- **Turn a knob** by sliding it sideways, or tap it for plus and minus buttons and an exact value.
+- **Switch pedals** with the five buttons along the bottom of the Pedals page.
+- **Keep playing with the screen off.** A notification shows Riffline is on and lets you turn it off.
+- **No surprises.** If your headphones disconnect, the sound stops instead of coming out of the phone's speaker.
+
+Recordings are saved to `Music/Riffline` on the phone, and you can share them from the app.
+
+> **The Android app is new.** It has been tested on a PC, but not yet on a real phone with an amp sim plugged in. If something goes wrong, please [open an issue](https://github.com/tommyboyle2610-eng/riffline/issues) and say which phone you have.
 
 ## What you can do with it
 
@@ -24,13 +46,13 @@ Start with a ready-made sound, from sparkling clean to doom metal, then turn the
 
 ### Stomp on some pedals
 
-Fuzz, Overdrive boost, High gain, Metalcore and Tremolo each have a big switch. Click them, press 1 to 5 on your keyboard, or use a USB foot pedal that types numbers.
+Fuzz, Overdrive boost, High gain, Metalcore and Tremolo each have a big switch. On a PC you can also press 1 to 5 on your keyboard, or use a USB foot pedal that types numbers.
 
 <img src="docs/stomp-box.webp" width="820" alt="The Stomp box page, with Overdrive boost and Tremolo switched on">
 
 ### Build up a loop
 
-Record a riff, then keep adding layers. Every layer can be turned up or down, muted, reversed, sped up, slowed down or deleted without touching the others.
+Record a riff, then keep adding layers, up to eight. Every layer can be turned up or down, muted, reversed, sped up, slowed down or deleted without touching the others.
 
 <img src="docs/looper.webp" width="820" alt="The looper with three layers, each with its own level and speed">
 
@@ -54,7 +76,9 @@ Switch looks whenever you like. **Simple** shows the controls you'll use most, a
 | :---: | :---: | :---: |
 | <img src="docs/studio.webp" alt="Studio look, in Advanced"> | <img src="docs/amp-head.webp" alt="Amp head look"> | <img src="docs/glass.webp" alt="Glass look"> |
 
-## Get started
+## Set up
+
+### Windows
 
 1. **[Download the installer](https://github.com/tommyboyle2610-eng/riffline/releases/latest/download/Riffline-Setup.exe)** and open it.
 2. If Windows says "unknown publisher", choose **More info**, then **Run anyway**. It says this because the app doesn't have a paid security certificate.
@@ -63,44 +87,103 @@ Switch looks whenever you like. **Simple** shows the controls you'll use most, a
 
 A short tour shows you round the first time. You can watch it again from Settings.
 
-**For the least delay, use wired headphones or speakers.** Bluetooth adds a delay that no app can remove.
+For the least delay, use wired headphones or speakers.
+
+### Android
+
+You need Android 11 or later on a 64-bit phone. The screens are laid out for the Samsung Galaxy S26 and similar phones, held upright. Riffline isn't on Google Play.
+
+1. **[Download the APK](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.0.0/Riffline-Android.apk)** on your phone.
+2. Open it. When asked, **allow your browser to install unknown apps**, then install.
+3. Open Riffline and **allow the microphone** (this is how Android delivers the amp sim's sound) and **notifications**.
+4. **Plug the amp sim** into the phone's USB-C port.
+5. Connect your headphones or speaker, and play. Tap the output at the top right to switch between them.
+
+While Riffline's amp is on, it switches the amp sim's built-in amp off. It also controls the amp sim's level. Nothing is saved to the amp sim.
+
+## Bluetooth delay
+
+The amp sim uses the phone's USB-C port, so the Android app is designed around Bluetooth output. Bluetooth typically adds **100 to 300 milliseconds**, which means you hear each note noticeably after you play it. No app can remove this.
+
+- If your headphones have a low-latency or gaming mode, turn it on. It helps.
+- For tight live playing, use a wired output: a USB-C hub that has room for the amp sim and your headphones, or your phone's headphone jack if it has one.
+- If a loop layer sounds late, open it and slide **Timing** to the left.
+
+The same applies on a PC: wired is best.
+
+## Permissions and privacy
+
+Your playing and recordings stay on your PC or phone unless you share them.
+
+| On Android | Why |
+| --- | --- |
+| Microphone | It's how Android delivers the amp sim's sound |
+| Notifications | So you can see Riffline is playing with the screen off, and stop it |
+| Installing unknown apps (your browser) | Needed once per browser to install an APK from outside Google Play |
+
+Riffline goes online for two things:
+
+- **Updates:** it checks this GitHub page for new versions. On Android, an update opens the download page for you to install it yourself.
+- **Gemini:** only when you ask it for a sound. Google gets the words you type and your knob settings. With a free key, Google may use them to improve its products. Your key is kept encrypted on your device (in Windows' own password store on a PC).
 
 ## Questions
 
 **Which amp sims does it work with?**
-It should work with any that Windows lists as a sound input. Riffline was made for a Gear4music amp sim that calls itself `AMP-SIM`. With that one it can also change the amp sim's level, and switch the amp sim's own amp off while you use Riffline's. It has only been tested with one unit.
+It should work with any that your PC or phone lists as a sound input. Riffline was made for a Gear4music amp sim that calls itself `AMP-SIM`. With that one it can also change the amp sim's level, and switch the amp sim's own amp off while you use Riffline's. It has only been tested with one unit, on Windows.
 
-**I'm hearing crackles. What can I do?**
-Turn on **Fix crackling** in Settings. It adds a little delay in exchange for a steadier sound.
-
-**It sounds harsh or doubled.**
-Two amps are probably running at once. Choose **Amp sim** to hear only your amp sim, or turn off the amp and cabinet on it while you use **Riffline amp**.
-
-**Does it work on a Mac, or inside recording software?**
-No. It's a Windows app that runs on its own.
+**Does it work on a Mac or iPhone, or inside recording software?**
+No. It runs on its own, on Windows and Android.
 
 **How do updates work?**
-Riffline checks for new versions and asks before installing one. You can turn the check off in Settings.
+Riffline checks for new versions. On Windows it asks before installing one, and you can turn the check off in Settings. On Android it opens the download page.
 
-## Your privacy
+## Troubleshooting
 
-Your playing and recordings stay on your PC. Riffline goes online for two things:
+| Problem | What to try |
+| --- | --- |
+| Crackles or pops | Turn on **Fix crackling** in Settings. It adds a little delay for a steadier sound. |
+| Harsh or doubled sound | Two amps are probably running. Choose **Amp sim** to hear only your amp sim, or turn off the amp and cabinet on it while you use **Riffline amp**. |
+| Notes are heard late | Bluetooth adds delay. See [Bluetooth delay](#bluetooth-delay). |
+| Phone doesn't find the amp sim | Unplug it and plug it back in, check the cable carries data, and check Riffline has microphone permission in Android's settings. |
+| APK won't install | Check your phone runs Android 11 or later, and that your browser is allowed to install unknown apps. |
+| Feedback or howling | Use headphones, and don't send sound back to the amp sim. |
 
-- **Updates:** it checks this page for new versions.
-- **Gemini:** only when you ask it for a sound. Google gets the words you type and your knob settings. With a free key, Google may use them to improve its products. Your key is kept in Windows' own password store.
+## Build it yourself
 
 <details>
-<summary><b>For developers: build it yourself</b></summary>
+<summary><b>For developers</b></summary>
 
 <br>
 
-You'll need Windows, Node.js and Rust.
+Both builds need [Node.js](https://nodejs.org) and [Rust](https://rustup.rs). Start with:
 
 ```
-npm install
+npm ci
+```
+
+**Windows**
+
+```
 npx tauri dev
 npx tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"
 ```
+
+The `--config` part skips the signed update files, which need a private key.
+
+**Android**
+
+You also need a JDK, the Android SDK and NDK r28, with `ANDROID_HOME` and `NDK_HOME` set, and the Rust target:
+
+```
+rustup target add aarch64-linux-android
+npx tauri android build --apk --target aarch64
+```
+
+A phone only installs a signed APK. Put your own key's details in `src-tauri/gen/android/keystore.properties`, with `storeFile`, `password` and `keyAlias`, and the build signs it for you. Keep the key itself outside the project.
+
+To see the phone layout in a browser, run `npx vite` and open `http://localhost:5199/?phone`.
+
+**Tests**
 
 To run the sound engine's tests, go to `src-tauri` and run `cargo test --lib`.
 
@@ -108,4 +191,4 @@ To run the sound engine's tests, go to `src-tauri` and run `cargo test --lib`.
 
 ---
 
-Riffline isn't affiliated with or endorsed by the maker of any amp sim, pedal or amplifier.
+Riffline isn't affiliated with or endorsed by Gear4music, Samsung, Google or the maker of any amp sim, pedal or amplifier.
