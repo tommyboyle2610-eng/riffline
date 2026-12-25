@@ -36,7 +36,7 @@ Plug the amp sim into your phone's USB-C port and Riffline looks for it by itsel
 
 Recordings are saved to `Music/Riffline` on the phone, and you can share them from the app.
 
-> **The Android app is new.** It has been tested on a PC, but not yet on a real phone with an amp sim plugged in. If something goes wrong, please [open an issue](https://github.com/tommyboyle2610-eng/riffline/issues) and say which phone you have.
+If something goes wrong, please [open an issue](https://github.com/tommyboyle2610-eng/riffline/issues) and say which phone you have.
 
 ## What you can do with it
 
@@ -129,7 +129,7 @@ Riffline goes online for two things:
 ## Questions
 
 **Which amp sims does it work with?**
-It should work with any that your PC or phone lists as a sound input. Riffline was made for a Gear4music amp sim that calls itself `AMP-SIM`. With that one it can also change the amp sim's level, and switch the amp sim's own amp off while you use Riffline's. It has only been tested with one unit, on Windows.
+It should work with any that your PC or phone lists as a sound input. Riffline was made for a Gear4music amp sim that calls itself `AMP-SIM`. With that one it can also change the amp sim's level, and switch the amp sim's own amp off while you use Riffline's. It has only been tested with one unit, on Windows and a Samsung Galaxy S26.
 
 **Does it work on a Mac or iPhone, or inside recording software?**
 No. It runs on its own, on Windows and Android.
