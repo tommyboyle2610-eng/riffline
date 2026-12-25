@@ -22,10 +22,8 @@ fn com() { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } }
 fn enumerator() -> WR<IMMDeviceEnumerator> { unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } }
 unsafe fn dev_id(d: &IMMDevice) -> WR<String> { let p = d.GetId()?; let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as _)); Ok(s) }
 
-pub fn looks_like_amp(name: &str) -> bool {
-    let n: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-    n.contains("usbaudio") || n.contains("ampsim")
-}
+/// The amp sim calls itself "USB-Audio", with the hyphen. Ordinary USB headsets are "USB Audio Device", and must never go live by themselves.
+pub fn looks_like_amp(name: &str) -> bool { let n = name.to_lowercase(); n.contains("usb-audio)") || n.trim_end() == "usb-audio" || n.replace([' ', '-', '_'], "").contains("ampsim") }
 
 pub fn list(input: bool) -> Result<Vec<Dev>, String> {
     com();
@@ -176,4 +174,8 @@ pub fn render(id: String, low: bool, extra_ms: f64, mut dsp: Box<Dsp>) -> Result
         Ok(Err(e)) => Err((e, join.join().ok())),
         Err(_) => Err(("The output stopped unexpectedly.".into(), join.join().ok())),
     }
+}
+
+#[cfg(test)] mod tests {
+    #[test] fn only_the_amp_sim_goes_live_by_itself() { for y in ["Microphone (USB-Audio)", "Speakers (2- USB-Audio)", "USB-Audio", "Line (AMP-SIM)", "Amp Sim"] { assert!(super::looks_like_amp(y), "{y}") } for n in ["Microphone (USB Audio Device)", "Headphones (2- USB Audio Device)", "Speakers (Realtek USB Audio)", "Microphone (K66)", "Line (USB Audio CODEC)"] { assert!(!super::looks_like_amp(n), "{n}") } }
 }

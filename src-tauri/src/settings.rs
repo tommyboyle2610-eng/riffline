@@ -75,6 +75,8 @@ pub struct Settings {
     pub extra_buffer: f32,
     pub bpm: f32, pub beats: u8, pub metro_vol: f32, pub loop_vol: f32, pub tuner_mute: bool,
     pub ir_path: Option<String>, pub preset: Option<String>,
+    /// The version that ran last, so the first start after an update can be seen.
+    pub version: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -82,7 +84,7 @@ impl Default for Settings {
             chain: Chain::default(), input_id: None, output_id: None, out_volumes: HashMap::new(), margins: HashMap::new(),
             theme: "studio".into(), onboarded: false, advanced: false, auto_connect: true, tray: true, close_asked: false, mini: false, hotkeys: true, autostart: false,
             auto_update: true, amp_control: true, low_latency: true, reduce_motion: false, extra_buffer: 0.0,
-            bpm: 100.0, beats: 4, metro_vol: 0.5, loop_vol: 0.9, tuner_mute: true, ir_path: None, preset: Some("Straight through".into()),
+            bpm: 100.0, beats: 4, metro_vol: 0.5, loop_vol: 0.9, tuner_mute: true, ir_path: None, preset: Some("Straight through".into()), version: String::new(),
         }
     }
 }
@@ -111,9 +113,13 @@ fn write(name: &str, s: String) -> Result<(), String> {
     let p = dir().join(name); let t = dir().join(format!("{name}.tmp"));
     std::fs::write(&t, s).and_then(|_| std::fs::rename(&t, &p)).map_err(|e| format!("Couldn't save {name}: {e}"))
 }
+/// Files that couldn't be read this time, so the player can be told where the old ones went.
+pub static DAMAGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// What to say about them, if there's anything to say.
+pub fn lost() -> Option<String> { let l = std::mem::take(&mut *DAMAGED.lock().unwrap_or_else(|e| e.into_inner())); let what = |f: &str| if f == "presets.json" { "presets" } else { "settings" }; (!l.is_empty()).then(|| format!("Riffline couldn't read your {}, so it's starting fresh. {}", l.iter().map(|f| what(f)).collect::<Vec<_>>().join(" and "), if cfg!(windows) { format!("What was there is kept in {}.", dir().to_string_lossy()) } else { String::new() })) }
 fn read<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
     let p = dir().join(name); let s = std::fs::read_to_string(&p).ok()?;
-    match serde_json::from_str(&s) { Ok(v) => Some(v), Err(_) => { let _ = std::fs::rename(&p, dir().join(format!("{name}.damaged"))); None } }
+    match serde_json::from_str(&s) { Ok(v) => Some(v), Err(_) => { DAMAGED.lock().unwrap_or_else(|e| e.into_inner()).push(name.into()); let _ = std::fs::rename(&p, dir().join(format!("{name}.damaged"))); None } }
 }
 pub fn load() -> Settings { let mut s: Settings = read("settings.json").unwrap_or_default(); s.chain = s.chain.sane(); s }
 pub fn save(s: &Settings) -> Result<(), String> { write("settings.json", serde_json::to_string_pretty(s).unwrap()) }

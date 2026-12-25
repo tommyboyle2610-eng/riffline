@@ -321,8 +321,10 @@ impl Dsp {
             self.lp = self.lp.moved(self.sr, sr); self.sr = sr; self.rebuild();
         }
         if let Some(i) = &mut self.input { i.configure(sr as f64, period, extra + self.sh.margin.get() as f64) }
-        self.vol = 0.0;
+        self.vol = 0.0; self.hush();
     }
+    /// Forgets old echoes and reverb, so they can't sound when the output starts again. Never called while it's playing.
+    fn hush(&mut self) { for b in self.dc.iter_mut().chain(self.eq.iter_mut().flatten()).chain(self.rev.hp.iter_mut()) { b.z1 = 0.0; b.z2 = 0.0 } self.del.buf.fill([0.0; 2]); self.cho.buf.fill([0.0; 2]); self.rev.pre.buf.fill([0.0; 2]); for l in &mut self.rev.lines { l.fill(0.0) } self.rev.lp = [0.0; 8]; self.dfl = [0.0; 2] }
     fn tone(&mut self) {
         let (sr, c) = (self.sr, self.c);
         self.dhp.hp(sr, 320.0, 0.5); self.dlp.lp(sr, 900.0 * 2f32.powf(c.drive_tone * 0.32), 0.6); self.dos.set(sr); for (k, d) in self.dirt.iter_mut().enumerate() { d.set(sr, k, &c) } self.amp.set(sr, &c); self.cab.set(sr, c.cab as usize);
@@ -370,7 +372,10 @@ impl Dsp {
             let t = if open { 1.0 } else { 0.0 }; self.gate_g += (t - self.gate_g) * if open { 1.0 / (0.001 * self.sr) } else { 1.0 / (0.06 * self.sr) };
             f[0] *= self.gate_g; f[1] *= self.gate_g;
         } else { self.gate_g = 1.0 }
-        if c.mode == 0 { return f }
+        if c.mode == 0 { // Echoes and reverb die away unheard, or the last ones would turn up when effects come back.
+            let e = [self.del.at(self.dlen, 0), self.del.at(self.dlen, 1)]; for i in 0..2 { self.dfl[i] += (e[i] - self.dfl[i]) * 0.38 } let fb = (c.delay_fb * 0.01).min(0.6);
+            self.del.put([self.dfl[1] * fb, self.dfl[0] * fb]); self.rev.run([0.0; 2]); self.cho.put([0.0; 2]); return f
+        }
         if c.comp_on {
             let p = f[0].abs().max(f[1].abs()); let a = if p > self.comp_env { 1.0 / (0.004 * self.sr) } else { 1.0 / (0.12 * self.sr) }; self.comp_env += (p - self.comp_env) * a;
             let th = db(-14.0 - c.comp * 2.4); let g = if self.comp_env > th { (th / self.comp_env).powf(0.72) } else { 1.0 }; let m = g * db(c.comp * 1.15);
@@ -459,6 +464,12 @@ mod tests {
     }
     fn rms(v: &[Fr]) -> f32 { (v.iter().map(|f| f[0] * f[0]).sum::<f32>() / v.len() as f32).sqrt() }
 
+    /// Playing on an echoing sound, then a plain one for a while, must not bring the old echoes back later.
+    #[test] fn old_echoes_do_not_come_back() {
+        let wet = Chain { mode: 1, delay_on: true, delay_mix: 60.0, delay_fb: 60.0, reverb_on: true, reverb_mix: 60.0, ..Chain::default() }; let mut r = rig(48000.0, 48000.0); r.d.handle(Msg::Chain(wet)); play(&mut r, 48000.0, 2.0, |i| pluck(i, 48000.0, 0.3));
+        r.d.handle(Msg::Chain(Chain { mode: 0, ..wet })); play(&mut r, 48000.0, 12.0, |_| 0.0); r.d.handle(Msg::Chain(wet)); let o = play(&mut r, 48000.0, 2.0, |_| 0.0); let pk = o.iter().fold(0f32, |m, f| m.max(f[0].abs()).max(f[1].abs())); assert!(pk < 0.003, "an old echo came back at {pk}");
+        play(&mut r, 48000.0, 2.0, |i| pluck(i, 48000.0, 0.3)); r.d.handle(Msg::Input(None)); r.d.set_rate(48000.0, 480.0, 0.0); let o = play(&mut r, 48000.0, 2.0, |_| 0.0); let at = o.iter().enumerate().max_by(|a, b| a.1[0].abs().total_cmp(&b.1[0].abs())).unwrap().0; let pk = o[at][0].abs(); assert!(pk < 0.003, "an old echo came back at {pk}, {at} after the output restarted");
+    }
     #[test] fn direct_mode_is_transparent() {
         for (inr, outr) in [(48000.0, 48000.0), (44100.0, 48000.0), (48000.0, 44100.0)] {
             let mut r = rig(outr, inr as f64); let o = play(&mut r, inr, 3.0, |i| 0.25 * (2.0 * PI * ((i as f64 * 440.0 / inr as f64) % 1.0) as f32).sin()); let g = rms(&o[o.len() / 2..]) / (0.25 / 2f32.sqrt());

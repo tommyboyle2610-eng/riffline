@@ -37,6 +37,10 @@ export function useFrame(cb: (dt: number, t: number) => void) { const r = useRef
 
 let tn = 0
 export const toast = (text: string, bad = false, action?: Action) => { const id = ++tn; set({ toast: { id, text, bad, action } }); setTimeout(() => { if (S.toast?.id === id) set({ toast: null }) }, action ? 8000 : bad ? 6500 : 3000) }
+/** A finished recording, with a way to hear it. */
+const saved = (n: string) => toast(`Saved ${n}`, false, S.page === 'recordings' ? undefined : { l: 'Listen', f: () => act.page('recordings') })
+/** A free name for a new version of the sound that's playing. */
+export const suggest = () => { const p = current(S); if (!p) return 'My sound'; let n = 2; const base = p.name.replace(/ \d+$/, ''); while (S.presets.some(x => x.name.toLowerCase() === `${base} ${n}`.toLowerCase())) n++; return `${base} ${n}` }
 let gemJob = 0
 export const closeToast = () => set({ toast: null })
 export const run = async <T,>(cmd: string, a: Record<string, unknown> = {}) => { try { return await call<T>(cmd, a) } catch (e) { toast(String(e), true); return undefined } }
@@ -52,7 +56,7 @@ export async function start() {
   on('amp', (amp: AmpState) => { const was = S.amp.state; set({ amp: hold.amp ? { ...amp, volume: S.amp.volume } : amp }); if (was !== 'ready') ready() })
   on('meter', (m: Meter) => { M = m; meterAt = performance.now(); if (!S.heard && m.input > 0.01 && S.status.running) set({ heard: true }); for (const v of m.wave) { fx.hist[fx.head] = v; fx.head = (fx.head + 1) % 512 } msubs.forEach(f => f()) })
   on('layers', (l: Layer[]) => set({ layers: l.map(x => { const e = editing[x.id]; return e && e.until > performance.now() ? { ...x, [e.key]: e.v } : x }) }))
-  on('saved', (n: string) => toast(`Saved ${n}`)); on('problem', (p: string) => toast(p, true)); requestAnimationFrame(tick)
+  on('saved', saved); on('problem', (p: string) => toast(p, true)); requestAnimationFrame(tick)
 }
 /** Sends only the newest value while something is being dragged. */
 export function latest(send: (v: any) => Promise<unknown>) { let busy = false, next: { v: any } | null = null; const go = async (v: any) => { if (busy) { next = { v }; return } busy = true; await send(v); busy = false; if (next) { const n = next.v; next = null; go(n) } }; return go }
@@ -94,9 +98,14 @@ export const act = {
     const r = document.documentElement.style; r.setProperty('--vx', `${at?.x ?? innerWidth / 2}px`); r.setProperty('--vy', `${at?.y ?? innerHeight / 2}px`); transit('look', go)
   },
   revert() { const p = current(S); if (!p) return; const was = S.settings.chain; act.chain(p.chain); toast(`Back to ${p.name}`, false, { l: 'Undo', f: () => act.chain(was, p.name) }) },
-  step(d: number) { const l = S.presets; if (!l.length) return; const i = l.findIndex(p => p.name === S.settings.preset), c = S.settings.chain, n = S.settings.preset; if (n && changed(S)) toast(`Your changes to ${n} weren't saved`, false, { l: 'Undo', f: () => act.chain(c, n) }); act.preset(l[i < 0 ? 0 : (i + d + l.length) % l.length]) },
-  async keep() { const p = current(S); if (!p || p.factory) { let n = 2; const base = (p?.name ?? 'My sound').replace(/ \d+$/, ''); while (S.presets.some(x => x.name.toLowerCase() === `${base} ${n}`.toLowerCase())) n++; act.page('presets', p ? `${base} ${n}` : base) } else { const old = p.chain, c = S.settings.chain; if (await act.savePreset(p.name, p.ampVolume, true)) toast(`Updated ${p.name}`, false, { l: 'Undo', f: async () => { act.chain(old, p.name); await sent(); if (await act.savePreset(p.name, p.ampVolume, true)) act.chain(c, p.name) } }) } },
-  preset(p: Preset) { if (p.name === S.settings.preset && changed(S)) return act.revert(); act.chain(p.chain, p.name); if (p.ampVolume != null && S.amp.state === 'ready') act.ampVolume(p.ampVolume) },
+  step(d: number) { const l = S.presets; if (!l.length) return; const i = l.findIndex(p => p.name === S.settings.preset); act.preset(l[i < 0 ? 0 : (i + d + l.length) % l.length]) },
+  async keep() { const p = current(S); if (!p || p.factory) act.page('presets', suggest()); else { const old = p.chain, c = S.settings.chain; if (await act.savePreset(p.name, p.ampVolume, true)) toast(`Updated ${p.name}`, false, { l: 'Undo', f: async () => { act.chain(old, p.name); await sent(); if (await act.savePreset(p.name, p.ampVolume, true)) act.chain(c, p.name) } }) } },
+  /** Picks a sound. Changes that weren't saved can be brought back. */
+  preset(p: Preset) {
+    const c = S.settings.chain, n = S.settings.preset, level = S.amp.volume, lost = current(S) ? changed(S) : !S.presets.some(x => same(x.chain, c)); if (p.name === n && lost) return act.revert()
+    const turn = p.ampVolume != null && S.amp.state === 'ready'; act.chain(p.chain, p.name); if (turn) act.ampVolume(p.ampVolume!)
+    if (lost) toast(n ? `Your changes to ${n} weren't saved` : 'Your last sound wasn\'t saved', false, { l: 'Undo', f: () => { act.chain(c, n); if (turn) act.ampVolume(level) } })
+  },
   async geminiKey(key: string | null) { const r = await run<boolean>('gemini_key', { key }); if (r === undefined) return false; set({ gemini: r }); toast(key ? 'Gemini is ready' : 'Gemini key removed'); return true },
   /** Gemini's sound is saved under Yours and played straight away. With `change`, it adjusts the sound that's playing. Resolves with an error to show, or null. */
   /** Keeps going if the player leaves the page to play while they wait. */
@@ -119,5 +128,5 @@ export const act = {
     await sent(); try { const r = await call<Preset[]>('rename_preset', { name, to }), n = r[S.presets.findIndex(p => p.name === name)]?.name ?? to.trim(); set({ presets: r, settings: { ...S.settings, preset: S.settings.preset === name ? n : S.settings.preset }, made: S.made?.name === name ? { ...S.made, name: n } : S.made }); toast(`Renamed to ${n}`); return null } catch (e) { return String(e) }
   },
   async deletePreset(name: string) { const r = await run<Preset[]>('delete_preset', { name }); if (r) { set({ presets: r, settings: { ...S.settings, preset: S.settings.preset === name ? null : S.settings.preset } }); toast(`Deleted ${name}`) } },
-  async record() { const on = !S.status.recording; const r = await run<string | null>('record', { on }); if (r) toast(`Saved ${r}`) },
+  async record() { const on = !S.status.recording; const r = await run<string | null>('record', { on }); if (r) saved(r) },
 }

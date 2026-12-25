@@ -3,7 +3,7 @@ use crate::resample::{offline, Fr, Sinc};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicU32, Ordering}, Arc};
+use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc};
 use std::time::Duration;
 
 /// Who to name when a file can't be changed.
@@ -17,11 +17,15 @@ fn new_path() -> PathBuf {
     let t = now(); let base = format!("Riff {:04}-{:02}-{:02} {:02}.{:02}.{:02}", t[0], t[1], t[2], t[3], t[4], t[5]);
     let mut p = folder().join(format!("{base}.wav")); let mut i = 2; while p.exists() { p = folder().join(format!("{base} ({i}).wav")); i += 1 } p
 }
-pub struct Recording { pub path: PathBuf, pub frames: Arc<AtomicU32>, pub rate: u32, join: std::thread::JoinHandle<Result<(), String>> }
+/// A WAV file can't hold more than 4 GB, so a recording is finished just before that (about four hours).
+const MOST: u32 = 700_000_000;
+pub struct Recording { pub path: PathBuf, pub frames: Arc<AtomicU32>, pub rate: u32, done: Arc<AtomicBool>, join: std::thread::JoinHandle<Result<(), String>> }
 impl Recording {
     pub fn secs(&self) -> f32 { self.frames.load(Ordering::Relaxed) as f32 / self.rate as f32 }
-    pub fn failed(&self) -> bool { self.join.is_finished() }
-    pub fn finish(self) -> Result<PathBuf, String> { self.join.join().map_err(|_| "The recorder stopped unexpectedly.".to_string())??; Ok(self.path) }
+    /// The writer has stopped by itself: the file is full, or it couldn't be written.
+    pub fn ended(&self) -> bool { self.join.is_finished() }
+    /// Doesn't wait for the sound to let go of the recording, because a stalled output might never do that.
+    pub fn finish(self) -> Result<PathBuf, String> { self.done.store(true, Ordering::Relaxed); self.join.join().map_err(|_| "The recorder stopped unexpectedly.".to_string())??; Ok(self.path) }
 }
 pub fn start(rate: u32) -> Result<(Recording, Box<Producer<Fr>>), String> {
     std::fs::create_dir_all(folder()).map_err(|e| format!("Couldn't create the recordings folder: {e}"))?; let path = new_path(); start_at(path, rate)
@@ -29,18 +33,18 @@ pub fn start(rate: u32) -> Result<(Recording, Box<Producer<Fr>>), String> {
 pub fn start_at(path: PathBuf, rate: u32) -> Result<(Recording, Box<Producer<Fr>>), String> {
     let e = |e: hound::Error| format!("Couldn't write the recording: {e}");
     let mut w = hound::WavWriter::create(&path, hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int }).map_err(e)?;
-    let (p, mut c) = RingBuffer::<Fr>::new(rate as usize * 4); let frames = Arc::new(AtomicU32::new(0)); let f2 = frames.clone();
+    let (p, mut c) = RingBuffer::<Fr>::new(rate as usize * 4); let frames = Arc::new(AtomicU32::new(0)); let f2 = frames.clone(); let done = Arc::new(AtomicBool::new(false)); let d2 = done.clone();
     let join = std::thread::spawn(move || {
-        let mut since = 0u32;
+        let (mut since, mut all) = (0u32, 0u32);
         loop {
-            let gone = c.is_abandoned(); let mut n = 0;
+            let gone = c.is_abandoned() || d2.load(Ordering::Relaxed); let mut n = 0;
             while let Ok(f) = c.pop() { for v in f { w.write_sample((v.clamp(-1.0, 1.0) * 8_388_607.0) as i32).map_err(e)? } n += 1 }
-            f2.fetch_add(n, Ordering::Relaxed); since += n; if since > rate * 5 { w.flush().map_err(e)?; since = 0 } // keeps the file valid if the PC loses power
-            if gone { break } std::thread::sleep(Duration::from_millis(40));
+            f2.fetch_add(n, Ordering::Relaxed); all += n; since += n; if since > rate * 5 { w.flush().map_err(e)?; since = 0 } // keeps the file valid if the PC loses power
+            if gone || all > MOST { break } std::thread::sleep(Duration::from_millis(40));
         }
         w.finalize().map_err(e)
     });
-    Ok((Recording { path, frames, rate, join }, Box::new(p)))
+    Ok((Recording { path, frames, rate, done, join }, Box::new(p)))
 }
 
 #[derive(Serialize, Clone)] #[serde(rename_all = "camelCase")]
@@ -113,6 +117,11 @@ mod tests {
         for bad in ["", "  ", "a/b", "..\\x", "what?", "con", "LPT1.take", "taken", "Taken.wav"] { assert!(rename_in(&d, &a, bad).is_err(), "{bad}"); } assert!(rename_in(&d, &out, "ok").is_err(), "outside the folder"); assert_eq!(std::fs::read(d.join("Taken.wav")).unwrap(), b"two");
         assert_eq!(rename_in(&d, &a, " Verse idea.wav ").unwrap(), "Verse idea"); let b = d.join("Verse idea.wav"); assert_eq!(rename_in(&d, &b, "VERSE idea").unwrap(), "VERSE idea"); assert_eq!(std::fs::read(&b).unwrap(), b"one"); assert!(rename_in(&d, &a, "gone").is_err());
         bin(&b.canonicalize().unwrap()).unwrap(); assert!(!b.exists() && d.join("Taken.wav").exists()); std::fs::remove_dir_all(&d).unwrap(); std::fs::remove_file(out).unwrap();
+    }
+    /// An output that stalls or disappears never lets go of the recording. Stopping must still finish the file.
+    #[test] fn finishing_never_waits_for_the_sound() {
+        let p = std::env::temp_dir().join(format!("riffline-stall-{}.wav", std::process::id())); let (r, mut tx) = start_at(p.clone(), 48000).unwrap(); for _ in 0..4800 { tx.push([0.1; 2]).unwrap(); }
+        let (t, done) = std::sync::mpsc::channel(); std::thread::spawn(move || t.send(r.finish())); done.recv_timeout(Duration::from_secs(3)).expect("stopping froze").unwrap(); drop(tx); assert_eq!(hound::WavReader::open(&p).unwrap().duration(), 4800); std::fs::remove_file(p).unwrap();
     }
     #[test] fn wav_round_trip() {
         let p = std::env::temp_dir().join(format!("riffline-test-{}.wav", std::process::id())); let (r, mut tx) = start_at(p.clone(), 48000).unwrap(); for i in 0..48000 { let v = (i as f32 * 0.05).sin() * 0.5; tx.push([v, -v * 0.5]).unwrap(); } drop(tx); r.finish().unwrap();

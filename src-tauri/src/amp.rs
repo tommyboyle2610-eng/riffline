@@ -44,10 +44,10 @@ impl Port {
     /// Asks again after a bad reply. Only for reads, and writes that are safe to repeat.
     fn again<T>(&mut self, mut f: impl FnMut(&mut Port) -> Result<T, String>) -> Result<T, String> { let mut r = f(self); for _ in 0..3 { if r.is_ok() { break } std::thread::sleep(Duration::from_millis(60)); r = f(self) } r }
     fn now(&mut self) -> Result<(u8, Raw), String> { let s = self.again(|p| p.read(4, GLOBALS, 4))?[0]; if s >= SLOTS { return Err("it's on a slot Riffline doesn't know".into()) } Ok((s, self.again(|p| p.current())?)) }
-    /// Changes only the settings that differ in the sound that's playing. Nothing is saved.
-    fn edit(&mut self, l: Raw) -> Result<(), String> {
+    /// Changes only the settings that differ in the sound that's playing, and leaves its level alone, since the player may have moved that. Nothing is saved.
+    fn edit(&mut self, mut l: Raw) -> Result<(), String> {
         // Types go first, in case the amp sim resets a block's knobs when its type changes. The second pass catches that.
-        for _ in 0..2 { let n = self.again(|p| p.current())?; for r in edits(&n, &l) { self.again(|p| p.write(r))? } if self.again(|p| p.current())? == l { return Ok(()) } }
+        for _ in 0..2 { let n = self.again(|p| p.current())?; l[..2].copy_from_slice(&n[..2]); for r in edits(&n, &l) { self.again(|p| p.write(r))? } if self.again(|p| p.current())? == l { return Ok(()) } }
         Err("its unsaved changes couldn't be put back".into())
     }
     fn volume(&mut self) -> Result<u16, String> { let b = self.read(4, VOL, 2)?; Ok(u16::from_le_bytes([b[0], b[1]])) }

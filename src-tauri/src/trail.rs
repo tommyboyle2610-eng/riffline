@@ -14,7 +14,8 @@ impl Trail {
     /// Works out what the amp sim should play for a signal path. With Riffline's amp its blocks go off, or two amps would stack up.
     pub fn follow(&mut self, mode: u8, at: u8, live: Raw) -> Move {
         if self.start.is_some_and(|s| s.0 != at) { self.start = None } // The player has changed slot since.
-        let real = self.start.map_or(live, |s| s.1); let want = if mode == 2 { dry(real) } else { real }; Move { live: want, start: (want != real).then_some((at, real)) }
+        let mut real = self.start.map_or(live, |s| s.1); real[..2].copy_from_slice(&live[..2]); // its level is the player's to move at any time
+        let want = if mode == 2 { dry(real) } else { real }; Move { live: want, start: (want != real).then_some((at, real)) }
     }
     pub fn moved(&mut self, m: &Move) { self.start = m.start }
     /// Survives a restart, so the amp sim's own sound isn't lost while its blocks are off.
@@ -33,6 +34,7 @@ mod tests {
         let mut t = Trail::default(); let m = t.follow(2, 7, on(9)); assert_eq!(m.live, dry(on(9))); t.moved(&m); let m = t.follow(2, 7, dry(on(9))); assert_eq!(m.live, dry(on(9))); t.moved(&m);
         let mut u = Trail::from(&t.text()); let m = u.follow(0, 7, dry(on(9))); assert_eq!(m.live, on(9), "after a restart too"); u.moved(&m); assert!(u.start.is_none()); assert_eq!(u.follow(1, 7, on(4)).live, on(4));
     }
+    #[test] fn the_level_is_left_where_the_player_put_it() { let l = |v: u8, r: Raw| { let mut r = r; r[0] = v; r }; let mut t = Trail::default(); let m = t.follow(2, 7, l(100, on(9))); t.moved(&m); let m = t.follow(2, 7, l(40, dry(on(9)))); assert_eq!(m.live[0], 40); t.moved(&m); assert_eq!(t.follow(0, 7, l(40, dry(on(9)))).live, l(40, on(9))) }
     #[test] fn changing_slot_by_hand_is_respected() { let mut t = Trail::default(); let m = t.follow(2, 7, on(9)); t.moved(&m); assert_eq!(t.follow(0, 8, on(3)).live, on(3)); let m = t.follow(2, 8, on(3)); t.moved(&m); assert_eq!(t.follow(0, 8, dry(on(3))).live, on(3)) }
     #[test] fn reads_older_and_damaged_files() {
         let h = hex(&on(9)); let k = |last: u8| Trail::from(&format!("{{\"start\":{{\"home\":7,\"live\":\"{h}\",\"last\":{last},\"sent\":null}},\"mine\":[\"00\"]}}"));

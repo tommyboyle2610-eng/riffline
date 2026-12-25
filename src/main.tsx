@@ -13,13 +13,14 @@ import { Fader, fmt, Icon, Logo, spring, Toggle } from './controls'
 import { AmpLook, GlassLook, StudioLook } from './looks'
 import { Phone } from './phone'
 import { Tour } from './tour'
-import { act, closeToast, run, start, useS } from './store'
+import { act, closeToast, get, run, start, useS } from './store'
 import { LevelSwitch, LookPicker, Meter, MuteBtn, useStatus, VOL_TIP } from './tools'
 
 function Welcome() {
   const [o, setO] = useState({ autoConnect: true, tray: true, mini: false, hotkeys: true, autostart: false }), [more, setMore] = useState(false), found = useS(s => s.status.inputs.some(d => d.isAmp)), btn = useRef<HTMLButtonElement>(null), t = (k: keyof typeof o, l: string, h: string) => <Toggle key={k} label={l} hint={h} on={o[k]} onChange={v => setO({ ...o, [k]: v })} />
   useEffect(() => btn.current?.focus(), [])
-  const go = async (tour: boolean) => { for (const [k, v] of Object.entries(o)) await act.option(k as any, v as never); act.option('onboarded', true); if (phone) run('allow_mic'); if (tour) act.tour(true) }
+  const go = async (tour: boolean) => { for (const [k, v] of Object.entries(o)) if (v !== get().settings[k as keyof typeof o]) await act.option(k as any, v as never); // only what they changed, so closing the window still asks what to do
+    act.option('onboarded', true); if (phone) run('allow_mic'); if (tour) act.tour(true) }
   return <motion.div className="welcome" role="dialog" aria-modal="true" aria-label="Set up Riffline" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.35 } }}><motion.div className="welcome-card" initial={{ y: 40, scale: 0.96 }} animate={{ y: 0, scale: 1 }} exit={{ y: -30, scale: 1.03 }} transition={{ type: 'spring', stiffness: 200, damping: 24 }}>
     <h1><Logo size={34} />Set up your rig</h1><p>Choose a look. You can switch at any time in Settings.</p><LookPicker /><div className="level"><span><b>Controls</b><small>Simple keeps one control per effect. Advanced shows every setting.</small></span><LevelSwitch /></div><p className={`found ${found ? 'yes' : ''}`} role="status"><i />{found ? 'Amp sim connected' : phone ? 'Plug your amp sim into the USB-C port' : 'Plug in your amp sim with its USB cable'}</p>{phone && <p className="dim">Next, Android asks to use the microphone. That's how it hands over your amp sim's sound. It also asks to show a notification, which keeps the sound on when your screen is off.</p>}{!phone && <button className="more" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'Fewer options' : 'More options'}</button>}{more && <div className="welcome-opts">{t('autoConnect', 'Connect automatically', 'Turns on when your amp sim is plugged in')}{t('tray', 'Keep running in the tray', 'Closing the window keeps the sound on')}{t('mini', 'Mini player', 'A small volume window that stays on top')}{t('hotkeys', 'Global shortcuts', 'Ctrl+Alt+M mutes, Ctrl+Alt+R records')}{t('autostart', 'Start with Windows', 'Opens quietly in the tray')}</div>}<div className="row"><button ref={btn} className="btn primary big" onClick={() => go(true)}>Show me around</button><button className="btn big" onClick={() => go(false)}>Skip the tour</button></div></motion.div></motion.div>
 }

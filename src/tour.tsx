@@ -10,21 +10,21 @@ const PAD = 8, GAP = 16, EDGE = 14
 
 /** Each stop points at the real control, wherever the current look puts it. */
 const steps = (adv: boolean, auto: boolean): Step[] => [
-  { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} Click here to turn the sound on or off.`, at: { amp: '.rocker', studio: '.live-btn', glass: '.orb-btn' } },
+  { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} This button turns the sound on and off.`, at: { amp: '.rocker', studio: '.live-btn', glass: '.orb-btn' } },
   { t: 'Choose where you hear it', d: 'Your amp sim is the input. Pick your headphones or speakers as the output. Wired ones have the least lag.', at: { amp: '.foot .select', studio: '.mixer>.select', glass: '.gdevices' } },
   { t: 'Set your volume', d: 'Output volume is how loud Riffline is. Amp sim level changes the amp sim itself. Drag up to turn up, down to turn down.', at: { amp: '.plate-out .knob', studio: '.mixer-main,.mixer>.knob', glass: '.gout .knob' } },
   adv ? { t: 'Pick a sound', d: 'Use the arrows to step through presets, or click the name to see them all. Save your own from the Presets page.', at: { amp: '.preset-wrap', studio: '.preset-wrap', glass: '.preset-wrap' } }
-    : { t: 'Pick a sound', d: 'Click one to hear it straight away. Change anything you like, then press Save to keep it as your own.', at: { amp: '.quick', studio: '.quick', glass: '.quick' } },
-  { t: 'Choose what makes your tone', d: adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp and cabinet, so turn those off on your amp sim first.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp, so turn off the amp and cabinet on your amp sim first.', at: { amp: '.plate-left', studio: '.ampstrip', glass: '.gleft' } },
-  { t: 'Add effects', d: `Click an effect to switch it on, then drag its ${adv ? 'knobs' : 'knob'}. Double-click a knob to reset it.`, at: { amp: '.pedals', studio: '.strips', glass: '.gright' } },
-  { t: 'Tune up, loop and record', d: 'The tuner, looper and metronome are here. In the looper, press Space to record, then again to repeat it, and keep adding layers.', at: { amp: '.nav', studio: '.nav', glass: '.nav' } },
+    : { t: 'Pick a sound', d: 'These are ready-made sounds. Change anything you like, then press Save to keep it as your own.', at: { amp: '.quick', studio: '.quick', glass: '.quick' } },
+  { t: 'Choose what makes your tone', d: adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp and cabinet, and switches your amp sim\'s off meanwhile.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp, and switches your amp sim\'s off meanwhile.', at: { amp: '.plate-left', studio: '.ampstrip', glass: '.gleft' } },
+  { t: 'Add effects', d: `Each effect has its own switch and ${adv ? 'knobs' : 'knob'}. Drag a knob to turn it, or double-click it to reset it.`, at: { amp: '.pedals', studio: '.strips', glass: '.gright' } },
+  { t: 'Tune up, loop and more', d: 'Stomp box has five more pedals. The tuner, looper and metronome are here too, and Presets can make a sound from your description.', at: { amp: '.nav', studio: '.nav', glass: '.nav' } },
   { t: adv ? 'Want fewer controls?' : 'Want more control?', d: 'Simple shows the main controls and Advanced shows every setting. Switch whenever you like. To see this tour again, open Settings.', at: { amp: '.bar-end .segment', studio: '.bar-end .segment', glass: '.bar-end .segment' } },
 ]
 
 const all = (s: string) => ({ amp: s, studio: s, glass: s })
 const phoneSteps = (adv: boolean, auto: boolean): Step[] => [
-  { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} Tap here to turn the sound on or off.`, at: all('.power') },
-  { t: 'Choose where you hear it', d: 'Tap to switch between Bluetooth, wired headphones and your phone\'s speaker, and to see the lag.', at: all('.out') },
+  { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} This button turns the sound on and off.`, at: all('.power') },
+  { t: 'Choose where you hear it', d: 'This switches between Bluetooth, wired headphones and your phone\'s speaker, and shows the lag.', at: all('.out') },
   { t: 'Pick a sound', d: 'Swipe the name, or tap an arrow, to try the next one. Change anything you like, then tap Save to keep it.', at: all('.hero') },
   { t: 'Shape your tone', d: `${adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp.'} Slide a knob sideways to turn it, or tap it for an exact value.`, at: all('.amp-card') },
   { t: 'Add effects', d: 'Tap one to switch it on or off. Tap its sliders to adjust it.', at: all('.tiles') },

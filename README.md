@@ -142,7 +142,7 @@ Riffline checks for new versions. On Windows it asks before installing one, and 
 | Problem | What to try |
 | --- | --- |
 | Crackles or pops | Turn on **Fix crackling** in Settings. It adds a little delay for a steadier sound. |
-| Harsh or doubled sound | Two amps are probably running. Choose **Amp sim** to hear only your amp sim, or turn off the amp and cabinet on it while you use **Riffline amp**. |
+| Harsh or doubled sound | Two amps are probably running. Choose **Amp sim** to hear only your amp sim, or turn on **Control the amp sim over USB** in Settings so Riffline can switch its amp off while you use **Riffline amp**. |
 | Notes are heard late | Bluetooth adds delay. See [Bluetooth delay](#bluetooth-delay). |
 | Phone doesn't find the amp sim | Unplug it and plug it back in, check the cable carries data, and check Riffline has microphone permission in Android's settings. |
 | APK won't install | Check your phone runs Android 11 or later, and that your browser is allowed to install unknown apps. |
