@@ -8,7 +8,7 @@
 
 A free guitar app for Windows and Android, with its own amps, pedals, looper and tuner.
 
-[**Download for Windows**](https://github.com/tommyboyle2610-eng/riffline/releases/latest/download/Riffline-Setup.exe) &nbsp;&nbsp; [**Download for Android**](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.0.0/Riffline-Android.apk)
+[**Download for Windows**](https://github.com/tommyboyle2610-eng/riffline/releases/latest/download/Riffline-Setup.exe) &nbsp;&nbsp; [**Download for Android**](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.1.0/Riffline-Android.apk)
 
 [What's new](https://github.com/tommyboyle2610-eng/riffline/releases) &nbsp;&nbsp; [Set up](#set-up) &nbsp;&nbsp; [Bluetooth delay](#bluetooth-delay) &nbsp;&nbsp; [Troubleshooting](#troubleshooting)
 
@@ -93,13 +93,15 @@ For the least delay, use wired headphones or speakers.
 
 You need Android 11 or later on a 64-bit phone. The screens are laid out for the Samsung Galaxy S26 and similar phones, held upright. Riffline isn't on Google Play.
 
-1. **[Download the APK](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.0.0/Riffline-Android.apk)** on your phone.
+1. **[Download the APK](https://github.com/tommyboyle2610-eng/riffline/releases/download/android-v1.1.0/Riffline-Android.apk)** on your phone.
 2. Open it. When asked, **allow your browser to install unknown apps**, then install.
 3. Open Riffline and **allow the microphone** (this is how Android delivers the amp sim's sound) and **notifications**.
 4. **Plug the amp sim** into the phone's USB-C port.
 5. Connect your headphones or speaker, and play. Tap the output at the top right to switch between them.
 
 While Riffline's amp is on, it switches the amp sim's built-in amp off. It also controls the amp sim's level. Nothing is saved to the amp sim.
+
+Riffline pauses for phone calls and carries on afterwards. If your headphones disconnect, the sound stops until they're back, so your guitar doesn't suddenly play out of the phone's speaker.
 
 ## Bluetooth delay
 
