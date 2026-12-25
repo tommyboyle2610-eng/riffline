@@ -117,6 +117,32 @@ fn read<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 pub fn load() -> Settings { let mut s: Settings = read("settings.json").unwrap_or_default(); s.chain = s.chain.sane(); s }
 pub fn save(s: &Settings) -> Result<(), String> { write("settings.json", serde_json::to_string_pretty(s).unwrap()) }
 pub fn load_presets() -> Vec<Preset> { read("presets.json").unwrap_or_default() }
+/// A preset name as it's stored. Built-in names are taken.
+pub fn preset_name(name: &str) -> Result<String, String> {
+    let name = name.trim().chars().take(32).collect::<String>().trim_end().to_string(); if name.is_empty() { return Err("Give the preset a name.".into()) }
+    if factory().iter().any(|p| p.name.eq_ignore_ascii_case(&name)) { return Err("That name belongs to a built-in preset. Pick another.".into()) } Ok(name)
+}
+/// Renames one of the player's own presets where it is in the list. Its sound stays the same.
+pub fn rename_preset(all: &[Preset], from: &str, to: &str) -> Result<(Vec<Preset>, String), String> {
+    let to = preset_name(to)?; let i = all.iter().position(|p| p.name == from).ok_or("Only presets you've made can be renamed.")?;
+    if all.iter().enumerate().any(|(n, p)| n != i && p.name.to_lowercase() == to.to_lowercase()) { return Err("You already have a preset with that name.".into()) }
+    let mut v = all.to_vec(); v[i].name = to.clone(); Ok((v, to))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mine(n: &str, gain: f32) -> Preset { Preset { name: n.into(), style: "Yours".into(), chain: Chain { gain, ..Chain::default() }, amp_volume: Some(40), factory: false } }
+    #[test] fn renaming_keeps_the_sound_and_place() {
+        let all = [mine("One", 1.0), mine("Two", 2.0), mine("Three", 3.0)]; let (v, n) = rename_preset(&all, "Two", "  Porch  ").unwrap();
+        assert_eq!(n, "Porch"); assert_eq!(v.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["One", "Porch", "Three"]); assert_eq!((v[1].chain, v[1].amp_volume), (all[1].chain, Some(40)));
+        assert_eq!(rename_preset(&all, "Two", "TWO").unwrap().1, "TWO", "changing capitals is fine");
+    }
+    #[test] fn bad_renames_are_refused() {
+        let all = [mine("One", 1.0), mine("Two", 2.0)]; let built_in = factory()[1].name.clone();
+        for (from, to) in [("Two", "one"), ("Two", "  "), ("Two", built_in.to_uppercase().as_str()), (built_in.as_str(), "Mine"), ("Gone", "Mine")] { assert!(rename_preset(&all, from, to).is_err(), "{from} to {to}") }
+        assert_eq!(rename_preset(&all, "Two", &"é".repeat(50)).unwrap().1.chars().count(), 32);
+    }
+}
 pub fn save_presets(p: &[Preset]) -> Result<(), String> { write("presets.json", serde_json::to_string_pretty(p).unwrap()) }
 
 pub fn factory() -> Vec<Preset> {

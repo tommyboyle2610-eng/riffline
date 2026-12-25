@@ -113,6 +113,10 @@ export const act = {
     set({ made: { name, why: i.why } }); toast(same ? `Changed ${name}` : `Made ${name}`, false, { l: 'Undo', f: async () => { set({ made: same ? before : null }); if (same) { act.chain(old.chain, old.name); await act.savePreset(old.name, old.ampVolume, true); act.chain(was, p) } else { await run<Preset[]>('delete_preset', { name }).then(r => r && set({ presets: r })); act.chain(was, p) } } }); return null
   },
   async savePreset(name: string, ampVolume: number | null, quiet = false) { await sent(); const r = await run<Preset[]>('save_preset', { name, ampVolume }); if (r) { set({ presets: r, settings: { ...S.settings, preset: name.trim() } }); if (!quiet) toast(`Saved ${name.trim()}`) } return !!r },
+  /** Resolves with an error to show, or null. */
+  async renamePreset(name: string, to: string): Promise<string | null> {
+    await sent(); try { const r = await call<Preset[]>('rename_preset', { name, to }), n = r[S.presets.findIndex(p => p.name === name)]?.name ?? to.trim(); set({ presets: r, settings: { ...S.settings, preset: S.settings.preset === name ? n : S.settings.preset }, made: S.made?.name === name ? { ...S.made, name: n } : S.made }); toast(`Renamed to ${n}`); return null } catch (e) { return String(e) }
+  },
   async deletePreset(name: string) { const r = await run<Preset[]>('delete_preset', { name }); if (r) { set({ presets: r, settings: { ...S.settings, preset: S.settings.preset === name ? null : S.settings.preset } }); toast(`Deleted ${name}`) } },
   async record() { const on = !S.status.recording; const r = await run<string | null>('record', { on }); if (r) toast(`Saved ${r}`) },
 }

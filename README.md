@@ -36,7 +36,7 @@ Record a riff, then keep adding layers. Every layer can be turned up or down, mu
 
 ### Describe a sound and let Gemini set the knobs
 
-Type something like "warm blues that just breaks up" and Google Gemini turns it into a preset. If it's not quite right, ask for a change such as "a bit brighter, less echo". You'll need your own Google key, which is free to get.
+Type something like "warm blues that just breaks up" and Google Gemini turns it into a preset. If it's not quite right, ask for a change such as "a bit brighter, less echo". You can rename or delete any preset you've made. You'll need your own Google key, which is free to get.
 
 <img src="docs/gemini.webp" width="820" alt="A preset called Porch glow that Gemini made from a description">
 

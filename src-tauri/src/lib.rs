@@ -62,8 +62,12 @@ fn follow(a: &App, mode: u8) -> R<()> {
 #[tauri::command(async)] fn gemini_make(a: St, text: String, change: bool) -> R<gemini::Idea> { let (c, n) = { let e = eng(&a); (e.s.chain, e.s.preset.clone().unwrap_or_else(|| "Current sound".into())) }; gemini::make(&text, change.then_some((n.as_str(), &c))) }
 #[tauri::command] fn gemini_site() { let _ = std::process::Command::new("explorer").arg("https://aistudio.google.com/apikey").spawn(); }
 #[tauri::command(async)] fn save_preset(a: St, name: String, amp_volume: Option<u16>) -> R<Vec<Preset>> {
-    let name = name.trim().chars().take(32).collect::<String>(); if name.is_empty() { return Err("Give the preset a name.".into()) } if settings::factory().iter().any(|p| p.name.eq_ignore_ascii_case(&name)) { return Err("That name belongs to a built-in preset. Pick another.".into()) }
+    let name = settings::preset_name(&name)?;
     let c = { let mut e = eng(&a); e.s.preset = Some(name.clone()); e.touch(); e.s.chain }; { let mut p = a.presets.lock().unwrap(); p.retain(|x| !x.name.eq_ignore_ascii_case(&name)); p.push(Preset { name, style: "Yours".into(), chain: c, amp_volume: amp_volume.map(|v| v.min(100)), factory: false }); settings::save_presets(&p)?; } Ok(all_presets(&a))
+}
+#[tauri::command(async)] fn rename_preset(w: WebviewWindow, a: St, name: String, to: String) -> R<Vec<Preset>> {
+    let to = { let mut p = a.presets.lock().unwrap(); let (v, to) = settings::rename_preset(&p, &name, &to)?; settings::save_presets(&v)?; *p = v; to };
+    { let mut e = eng(&a); if e.s.preset.as_ref() == Some(&name) { e.s.preset = Some(to); e.touch() } } sync(w.app_handle(), w.label()); Ok(all_presets(&a))
 }
 #[tauri::command(async)] fn delete_preset(a: St, name: String) -> R<Vec<Preset>> { { let mut p = a.presets.lock().unwrap(); p.retain(|x| x.name != name); settings::save_presets(&p)?; } { let mut e = eng(&a); if e.s.preset.as_ref() == Some(&name) { e.s.preset = None; e.touch() } } Ok(all_presets(&a)) }
 #[tauri::command(async)] fn set_option(w: WebviewWindow, a: St, key: String, value: Value) -> R<()> {
@@ -133,6 +137,6 @@ pub fn run() {
             let app = w.app_handle(); let a = app.state::<App>(); if a.quitting.load(Ordering::Relaxed) { return } api.prevent_close();
             if w.label() == "mini" { { let mut e = eng(&a); e.s.mini = false; e.touch(); } let _ = w.hide(); sync(app, "rust") } else { let (tray, asked) = { let e = eng(&a); (e.s.tray, e.s.close_asked || !e.s.onboarded) }; if !tray { quit_app(app) } else if asked { hide_main(app) } else { let _ = app.emit("ask-close", ()); } }
         })
-        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, delete_preset, set_option, show_main, quit, ready])
+        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, rename_preset, delete_preset, set_option, show_main, quit, ready])
         .run(tauri::generate_context!()).expect("Riffline couldn't start");
 }

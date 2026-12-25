@@ -35,6 +35,7 @@ export async function call(cmd: string, a: any): Promise<any> {
       else { if (loop === 1) { len = (now - loopAt) / 1000; loopAt = now } if (loop === 0) { loopAt = now; ly = [nl(true)] } if (loop === 2 && ly.length < 8) ly = [...ly, nl(true)]; loop = loop === 2 && ly.length >= 8 && !ly[7].rec ? 2 : [1, 2, 3, 2, 2][loop]; if (loop === 2) ly = ly.map(l => ({ ...l, rec: false })) } return emit('layers', ly) }
     case 'layer': { if (a.key === 'delete') { const g = ly.find(l => l.id === a.id)!; if (ly.length === 1) { kept = ly; loop = 0 } else gone.push(g); ly = ly.filter(l => l.id !== a.id) } else ly = ly.map(l => l.id === a.id ? { ...l, [a.key]: a.key === 'mute' || a.key === 'rev' ? a.value > 0.5 : a.value } : l); return emit('layers', ly) }
     case 'save_preset': presets = [...presets.filter(p => p.name !== a.name), { name: a.name, style: 'Yours', factory: false, ampVolume: a.ampVolume, chain }]; return presets
+    case 'rename_preset': if (presets.some(p => p.name !== a.name && p.name.toLowerCase() === a.to.trim().toLowerCase())) throw presets.find(p => p.name.toLowerCase() === a.to.trim().toLowerCase())!.factory ? 'That name belongs to a built-in preset. Pick another.' : 'You already have a preset with that name.'; presets = presets.map(p => p.name === a.name ? { ...p, name: a.to.trim() } : p); return presets
     case 'delete_preset': presets = presets.filter(p => p.name !== a.name); return presets
   }
 }
