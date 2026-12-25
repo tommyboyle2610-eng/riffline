@@ -12,6 +12,7 @@ import android.media.midi.MidiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,11 +25,15 @@ object Devices {
   private val main = Handler(Looper.getMainLooper())
   private var midi: MidiDevice? = null
   private var midiId = -1
+  private var power: PowerManager.WakeLock? = null
+  private var hadAmp = false
 
   fun start(c: Context) {
     if (::audio.isInitialized) return
     audio = c.getSystemService(AudioManager::class.java); usb = c.getSystemService(UsbManager::class.java)
-    tell()
+    power = c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Riffline:plugged").apply { setReferenceCounted(false) }
+    tell(); call()
+    if (Build.VERSION.SDK_INT >= 31) audio.addOnModeChangedListener(c.mainExecutor) { call() }
     audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
       override fun onAudioDevicesAdded(d: Array<out AudioDeviceInfo>?) = tell()
       override fun onAudioDevicesRemoved(d: Array<out AudioDeviceInfo>?) = tell()
@@ -46,6 +51,9 @@ object Devices {
       @Suppress("DEPRECATION") m.devices.forEach { open(m, it) }
     }
   }
+
+  /** Ringing counts, so the phone can be heard. Also checked every second, for phones that can't say when this changes. */
+  fun call() { if (::audio.isInitialized) Native.call(when (audio.mode) { AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION -> true; else -> false }) }
 
   private fun isAmp(d: UsbDevice) = d.vendorId == VID && d.productId == PID
   private fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
@@ -91,5 +99,8 @@ object Devices {
     val best = listOf("wired", "bt", "speaker").firstNotNullOfOrNull { k -> kinds.firstOrNull { it.second == k } }
     for (k in kinds) add(k.first, k.second, k.third, false, k == best)
     Native.devices(list.toString())
+    // Plugged back in with the screen off: stay awake long enough for the sound to start.
+    if (amp != null && !hadAmp) power?.acquire(10_000)
+    hadAmp = amp != null
   }
 }

@@ -12,6 +12,7 @@ static JAVA: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 static DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 static MIC: AtomicBool = AtomicBool::new(false);
 pub static VISIBLE: AtomicBool = AtomicBool::new(true);
+pub static CALL: AtomicBool = AtomicBool::new(false);
 /// `key` stays the same when a device comes back. `id` is Android's number for it, which doesn't.
 #[derive(Clone, Deserialize)] struct Found { key: String, id: i32, name: String, kind: String, input: bool, first: bool }
 static FOUND: Mutex<Vec<Found>> = Mutex::new(vec![]);
@@ -40,8 +41,9 @@ fn text(env: &mut JNIEnv, s: &JString) -> String { env.get_string(s).map(|s| s.i
 }
 #[no_mangle] extern "system" fn Java_app_riffline_android_Native_devices(mut env: JNIEnv, _: JClass, json: JString) { if let Ok(v) = serde_json::from_str(&text(&mut env, &json)) { *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = v } }
 #[no_mangle] extern "system" fn Java_app_riffline_android_Native_mic(_: JNIEnv, _: JClass, on: u8) { if on != 0 && !MIC.swap(true, Relaxed) { crate::allowed() } else if on == 0 { MIC.store(false, Relaxed) } }
-#[no_mangle] extern "system" fn Java_app_riffline_android_Native_visible(_: JNIEnv, _: JClass, on: u8) { VISIBLE.store(on != 0, Relaxed); crate::seen(on != 0) }
-/// 1 while there's sound to keep going, 2 while recording.
+#[no_mangle] extern "system" fn Java_app_riffline_android_Native_visible(_: JNIEnv, _: JClass, on: u8) { VISIBLE.store(on != 0, Relaxed); crate::seen() }
+#[no_mangle] extern "system" fn Java_app_riffline_android_Native_call(_: JNIEnv, _: JClass, on: u8) { if CALL.swap(on != 0, Relaxed) != (on != 0) { crate::call() } }
+/// Adds up 1 while there's sound to keep going, 2 while recording, 4 while on but waiting, 8 during a phone call.
 #[no_mangle] extern "system" fn Java_app_riffline_android_Native_state(_: JNIEnv, _: JClass) -> jint { crate::busy() }
 #[no_mangle] extern "system" fn Java_app_riffline_android_Native_silence(_: JNIEnv, _: JClass) { crate::silence() }
 #[no_mangle] extern "system" fn Java_app_riffline_android_Native_quit(_: JNIEnv, _: JClass) { crate::leave() }

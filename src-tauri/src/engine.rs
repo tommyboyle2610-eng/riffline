@@ -16,6 +16,7 @@ pub struct Status {
     pub inputs: Vec<Dev>, pub outputs: Vec<Dev>, pub input: Option<Dev>, pub output: Option<Dev>, pub live: bool, pub running: bool, pub out_running: bool,
     pub muted: bool, pub volume: f32, pub error: Option<String>, pub latency_ms: f32, pub in_rate: u32, pub out_rate: u32, pub low: bool, pub underruns: u32,
     pub recording: bool, pub metro: bool, pub playing: Option<String>, pub play_secs: f32, pub ir_name: Option<String>, pub tuner: bool, pub feedback_risk: bool, /** Whether Riffline may listen to an input. Always true on a PC, where Windows says so when it opens one. */ pub mic: bool,
+    /** Paused for a phone call. */ pub held: bool, /** Headphones went, and the sound comes back when they do. */ pub lost: bool, /** On, but with nothing to play yet. */ pub waiting: bool,
 }
 #[derive(Clone, Serialize)] #[serde(rename_all = "camelCase")]
 pub struct Meter { pub input: f32, pub l: f32, pub r: f32, pub gate: f32, pub limit: f32, pub wave: Vec<f32>, pub loop_state: u32, pub loop_pos: f32, pub loop_secs: f32, pub loop_turn: u32, pub loop_gone: bool, pub beat: u32, pub beat_in_bar: u32, pub rec_secs: f32, pub play_pos: f32, pub pitch: Option<Pitch> }
@@ -25,7 +26,7 @@ pub struct Meter { pub input: f32, pub l: f32, pub r: f32, pub gate: f32, pub li
 pub struct Engine {
     pub s: Settings, pub sh: Arc<Shared>, dirty: bool, tx: Producer<Msg>, gc: Consumer<Box<dyn Any + Send>>, vis: Consumer<f32>, tune: Consumer<f32>, tune_buf: Vec<f32>, pitch: Option<Pitch>, pitch_at: Instant,
     parked: Option<Box<Dsp>>, out: Option<(Stream<Box<Dsp>>, Dev)>, inp: Option<(Stream<Option<String>>, Dev)>, inputs: Vec<Dev>, outputs: Vec<Dev>,
-    pub live: bool, muted: bool, metro: bool, error: Option<String>, in_retry: Instant, out_retry: Instant, seen_amp: bool, rec: Option<Recording>, playing: Option<(String, f32)>, ir: Option<(Vec<Fr>, u32, String)>, rate: f32, warm_until: Instant, tuning: bool, hidden: bool, closed: bool,
+    pub live: bool, muted: bool, metro: bool, error: Option<String>, in_retry: Instant, out_retry: Instant, seen_amp: bool, rec: Option<Recording>, playing: Option<(String, f32)>, ir: Option<(Vec<Fr>, u32, String)>, rate: f32, warm_until: Instant, tuning: bool, hidden: bool, closed: bool, held: bool,
     /** How a recording that ended by itself turned out: its name, or what went wrong. */ pub said: Option<Result<String, String>>,
     /** Phone only: the headphones in use, so losing them never moves the guitar to the speaker by itself. */ heard: Option<Dev>, resume: bool,
 }
@@ -45,7 +46,7 @@ impl Engine {
     }
     fn parts(s: Settings, sh: Arc<Shared>, now: Instant) -> Self {
         let (tx, gc, vis, tune, d) = Self::make_dsp(&sh);
-        Engine { s, sh, dirty: false, tx, gc, vis, tune, tune_buf: vec![], pitch: None, pitch_at: now, parked: Some(d), out: None, inp: None, inputs: vec![], outputs: vec![], live: false, muted: false, metro: false, error: None, in_retry: now, out_retry: now, seen_amp: false, rec: None, playing: None, ir: None, rate: 48000.0, warm_until: now, tuning: false, hidden: false, closed: false, said: None, heard: None, resume: false }
+        Engine { s, sh, dirty: false, tx, gc, vis, tune, tune_buf: vec![], pitch: None, pitch_at: now, parked: Some(d), out: None, inp: None, inputs: vec![], outputs: vec![], live: false, muted: false, metro: false, error: None, in_retry: now, out_retry: now, seen_amp: false, rec: None, playing: None, ir: None, rate: 48000.0, warm_until: now, tuning: false, hidden: false, closed: false, held: false, said: None, heard: None, resume: false }
     }
     fn send(&mut self, m: Msg) { if let Some(d) = &mut self.parked { d.handle(m) } else { let _ = self.tx.push(m); } }
     fn apply_all(&mut self) { self.send(Msg::Chain(self.s.chain)); self.send(Msg::LoopVol(self.s.loop_vol)); self.send(Msg::TunerMute(self.s.tuner_mute)); self.send(Msg::Mute(self.muted)); self.send_metro(); self.send_volume(); }
@@ -63,11 +64,19 @@ impl Engine {
     pub fn set_mute(&mut self, m: bool) { self.muted = m; self.send(Msg::Mute(m)) }
     pub fn toggle_mute(&mut self) { self.set_mute(!self.muted) }
     pub fn set_chain(&mut self, c: settings::Chain) { self.s.chain = c.sane(); self.dirty = true; self.send(Msg::Chain(self.s.chain)) }
-    pub fn set_live(&mut self, l: bool) { self.live = l; self.heard = None; self.resume = false; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
+    pub fn set_live(&mut self, l: bool) { if l { self.held = false } /* some apps leave the phone thinking it's in a call, so the player has the last word */ self.live = l; self.heard = None; self.resume = false; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
+    /// Pauses everything for a phone call. Nothing is switched off, so only what was on comes back.
+    pub fn hold(&mut self, on: bool) {
+        if on == self.held { return } if on && matches!(self.sh.loop_state.load(Relaxed), 1 | 3) { self.send(Msg::Loop(LoopCmd::Stop)) }
+        // Afterwards, the phone needs a moment to give the headphones back.
+        self.held = on; self.out_retry = Instant::now() + Duration::from_millis(if on { 0 } else { 700 }); self.in_retry = self.out_retry; self.reconcile()
+    }
+    /// Everything that makes sound stops.
+    pub fn off(&mut self) { self.end_recording(); self.metro = false; self.send_metro(); self.send(Msg::Loop(LoopCmd::Stop)); self.send(Msg::Play(None)); self.playing = None; self.warm_until = Instant::now(); if self.out.is_none() { self.drain() } self.set_live(false) }
     pub fn select(&mut self, input: bool, id: Option<String>) { if input { self.s.input_id = id } else { self.s.output_id = id; self.heard = None; if self.resume { self.resume = false; self.live = true } } self.dirty = true; self.error = None; self.in_retry = Instant::now(); self.out_retry = self.in_retry; self.reconcile() }
     pub fn set_metro(&mut self, on: bool) { self.metro = on; self.send_metro(); self.reconcile() }
     pub fn metro_changed(&mut self) { self.dirty = true; self.send_metro() }
-    pub fn looper(&mut self, c: LoopCmd) { if self.out.is_none() { self.warm_until = Instant::now() + Duration::from_secs(2); self.reconcile() } self.send(Msg::Loop(c)); }
+    pub fn looper(&mut self, c: LoopCmd) { if self.held { return } if self.out.is_none() { self.warm_until = Instant::now() + Duration::from_secs(2); self.reconcile() } self.send(Msg::Loop(c)); }
     pub fn layer(&mut self, i: usize, e: Edit) { self.send(Msg::Layer(i, e)) }
     pub fn layers(&self) -> Vec<LayerInfo> {
         let r = |v: f32| (v * 1000.0).round() / 1000.0; let mut v: Vec<_> = self.sh.layers.iter().enumerate().filter(|(_, l)| l.on.load(Relaxed) > 0).map(|(id, l)| LayerInfo { id, order: l.order.load(Relaxed), rec: l.on.load(Relaxed) == 2, vol: r(l.vol.get()), mute: l.mute.load(Relaxed), speed: l.speed.get(), rev: l.rev.load(Relaxed), nudge: r(l.nudge.get()), peaks: l.peaks.0.iter().map(|p| r(p.get())).collect() }).collect(); v.sort_by_key(|l| l.order); v
@@ -92,7 +101,7 @@ impl Engine {
     }
     pub fn recording(&self) -> bool { self.rec.is_some() }
     pub fn play(&mut self, path: Option<String>) -> Result<(), String> {
-        let Some(p) = path else { self.send(Msg::Play(None)); self.playing = None; return Ok(()) };
+        let Some(p) = path else { self.send(Msg::Play(None)); self.playing = None; return Ok(()) }; if self.held { return Err("Riffline is paused for your call. Try again afterwards.".into()) }
         self.warm_until = Instant::now() + Duration::from_secs(1); self.reconcile(); if self.out.is_none() { return Err(self.error.clone().unwrap_or("No output is available.".into())) }
         let (secs, c) = recorder::play(std::path::Path::new(&p), self.rate as u32)?; self.sh.play_ended.store(false, Relaxed); self.send(Msg::Play(Some(c))); self.playing = Some((p, secs)); Ok(())
     }
@@ -121,20 +130,22 @@ impl Engine {
         let speaker = |d: &Dev| d.id.starts_with("speaker:"); let Some(h) = self.heard.clone() else { return }; if speaker(&h) { return }
         if self.outputs.iter().any(|d| d.id == h.id) || (self.resume && self.out_dev().is_some_and(|d| !speaker(&d))) { if self.resume { self.resume = false; self.live = true; self.error = None } return }
         if self.outputs.is_empty() || !self.out_dev().is_some_and(|d| speaker(&d)) || self.resume { return }
-        self.resume = self.live; self.stop_in(); self.stop_out(); self.live = false; self.metro = false; self.send_metro(); self.send(Msg::Loop(LoopCmd::Stop)); self.send(Msg::Play(None)); self.playing = None; self.drain(); self.warm_until = Instant::now(); if !self.resume { self.heard = None }
-        self.error = Some(format!("{} disconnected, so the sound stopped. Turn it back on to use the speaker.", h.name));
+        self.resume = self.live; let kept = self.rec.is_some(); self.stop_in(); self.stop_out(); let kept = kept && matches!(self.said, Some(Ok(_))); self.live = false; self.metro = false; self.send_metro(); self.send(Msg::Loop(LoopCmd::Stop)); self.send(Msg::Play(None)); self.playing = None; self.drain(); self.warm_until = Instant::now(); if !self.resume { self.heard = None }
+        self.error = Some(format!("{} disconnected, so the sound stopped.{}{}", h.name, if kept { " Your recording was saved." } else { "" }, if self.resume { " The sound comes back when they reconnect. To use the speaker now, tap the power button." } else { "" }));
     }
     pub fn reconcile(&mut self) {
         if self.closed { return }
         if self.inp.as_ref().map_or(false, |(s, _)| s.finished()) { let (s, _) = self.inp.take().unwrap(); self.error = s.stop().flatten(); self.send(Msg::Input(None)); self.in_retry = Instant::now() + Duration::from_millis(1200) }
         if self.out.as_ref().map_or(false, |(s, _)| s.finished()) { self.stop_out(); self.out_retry = Instant::now() + Duration::from_millis(800) }
+        if PHONE && self.heard.is_none() && !self.resume { self.heard = self.out.as_ref().map(|(_, d)| d.clone()) } // already open when the player turned Riffline on, or picked it again
         if PHONE { self.keep_private() }
+        if self.held { self.stop_in(); self.stop_out(); return }
         let want_in = if self.live { self.in_dev() } else { None };
         if self.inp.as_ref().map(|(_, d)| &d.id) != want_in.as_ref().map(|d| &d.id) { self.stop_in() }
         let looping = !matches!(self.sh.loop_state.load(Relaxed), 0 | 4);
         let need = want_in.is_some() || self.metro || looping || self.playing.is_some() || Instant::now() < self.warm_until; let want_out = if need { self.out_dev() } else { None };
         if self.out.as_ref().map(|(_, d)| &d.id) != want_out.as_ref().map(|d| &d.id) { self.stop_out() }
-        if let (Some(d), None) = (&want_out, &self.out) { if Instant::now() >= self.out_retry { if let Some(dsp) = self.parked.take() {
+        if let (Some(d), None) = (&want_out, &self.out) { if Instant::now() >= self.out_retry { if self.parked.is_some() { self.send_volume() } /* before any sound comes out, or it starts at the last output's volume */ if let Some(dsp) = self.parked.take() {
             self.margin(d);
             match wasapi::render(d.id.clone(), self.s.low_latency, self.s.extra_buffer.clamp(0.0, 40.0) as f64, dsp) {
                 Ok(s) => { let r = s.info.rate as f32; self.out = Some((s, d.clone())); if !self.resume { self.heard = Some(d.clone()) } if PHONE { self.stop_in() } self.error = None; if (r - self.rate).abs() > 0.5 { self.rate = r; self.send_ir(); if self.playing.take().is_some() { self.send(Msg::Play(None)) } } /* a take is prepared for one rate, and would play at the wrong speed */ self.send_volume() }
@@ -154,7 +165,7 @@ impl Engine {
         Status { inputs: self.inputs.clone(), outputs: self.outputs.clone(), feedback_risk: odev.as_ref().map_or(false, |d| d.is_amp) || idev.as_ref().map_or(false, |d| !d.is_amp && !d.virt), input: idev, output: odev, live: self.live, running: i.is_some() && o.is_some(), out_running: o.is_some(), muted: self.muted, volume: self.volume(), error: self.error.clone(),
             latency_ms: match (i, o) { (Some((a, _)), Some((b, _))) => (ms(a.info.period, a.info.rate) * 0.5 + self.sh.latency.get() + b.lag().unwrap_or(ms(b.info.period * 2, b.info.rate))).round(), _ => 0.0 },
             in_rate: i.map_or(0, |x| x.0.info.rate), out_rate: o.map_or(0, |x| x.0.info.rate), low: i.map_or(false, |x| x.0.info.low) || o.map_or(false, |x| x.0.info.low), underruns: self.sh.underruns.load(Relaxed),
-            recording: self.rec.is_some(), metro: self.metro, playing: self.playing.as_ref().map(|p| p.0.clone()), play_secs: self.playing.as_ref().map_or(0.0, |p| p.1), ir_name: self.ir.as_ref().map(|i| i.2.clone()), tuner: self.sh.tuner.load(Relaxed), mic: allowed() }
+            recording: self.rec.is_some(), metro: self.metro, playing: self.playing.as_ref().map(|p| p.0.clone()), play_secs: self.playing.as_ref().map_or(0.0, |p| p.1), ir_name: self.ir.as_ref().map(|i| i.2.clone()), tuner: self.sh.tuner.load(Relaxed), mic: allowed(), held: self.held, lost: self.resume, waiting: self.live || self.resume || self.held && (self.metro || self.playing.is_some() || !matches!(self.sh.loop_state.load(Relaxed), 0 | 4)) }
     }
     pub fn meter(&mut self) -> Meter {
         let mut w = vec![]; while let Ok(x) = self.vis.pop() { w.push(x) }

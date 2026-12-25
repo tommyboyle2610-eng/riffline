@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, PanInfo } from 'motion/react'
-import { ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { ReactNode, RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { buzz } from './api'
 import { backs, Fader, fmt, Icon, Knob, Segment, Sheet, spring, useBack, useCalm } from './controls'
 import { EqFaders, Orb, Valve, Wave } from './looks'
@@ -17,14 +17,20 @@ function Bloom() {
   useEffect(() => { if (live === 'live' && was.current !== 'live') setN(n => n + 1); was.current = live }, [live])
   return n > 0 && !calm ? <motion.i key={n} className="bloom" aria-hidden initial={{ scale: 0, opacity: 0.55 }} animate={{ scale: 1, opacity: 0 }} transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1], opacity: { duration: 1.1, ease: 'easeIn' } }} /> : null
 }
-/** What a tap on the status does. When something is stopping the sound, it fixes that. */
-const press = (k: string) => k === 'zero' ? act.volume(0.4) : k === 'tuning' ? act.option('tunerMute', false) : T.pressStatus(k)
+/** Feeds the sound's level to a style, and only when it has moved enough to see. */
+function useLevel(r: RefObject<HTMLElement | null>, off = false) { const was = useRef(''); useFrame(() => { const l = (off ? 0 : fx.out).toFixed(2); if (l !== was.current && r.current) r.current.style.setProperty('--l', was.current = l) }) }
+/** Follows the height of what's inside, so what's below slides instead of jumping. */
+function Grow({ children }: { children: ReactNode }) {
+  const r = useRef<HTMLDivElement>(null), [h, setH] = useState<number | 'auto'>('auto'), [busy, setBusy] = useState(false), calm = useCalm()
+  useLayoutEffect(() => { const o = new ResizeObserver(() => setH(r.current!.offsetHeight)); o.observe(r.current!); return () => o.disconnect() }, [])
+  return <motion.div className={`grow ${busy ? 'busy' : ''}`} initial={false} animate={{ height: h }} onAnimationStart={() => setBusy(true)} onAnimationComplete={() => setBusy(false)} transition={calm ? { duration: 0 } : { duration: 0.24, ease: [0.2, 0, 0, 1] }}><div ref={r}>{children}</div></motion.div>
+}
 /* ---------- Top ---------- */
 /** On, off and what's wrong, in one button. A ring spreads from it while your guitar is coming through. */
 function Power() {
   const st = T.useStatus(), live = T.useLive(), ring = useRef<HTMLElement>(null), calm = useCalm()
-  useFrame(() => ring.current?.style.setProperty('--l', (calm ? 0 : fx.out).toFixed(3)))
-  return <button className={`power ${st.k}`} disabled={live === 'none'} aria-label={`${st.t}. ${st.k === 'none' ? '' : st.k === 'muted' ? 'Tap to unmute' : st.k === 'mic' ? 'Tap to allow' : st.k === 'zero' ? 'Tap to turn it up' : st.k === 'tuning' ? 'Tap to hear yourself' : live === 'off' ? 'Tap to start' : 'Tap to stop'}`} onClick={() => { buzz(live === 'off' ? 'on' : 'off'); press(st.k) }}><span className="power-ic" ref={ring as any}><i /><Icon n="power" size={18} /></span><AnimatePresence mode="popLayout" initial={false}><motion.b key={st.t} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>{st.t}</motion.b></AnimatePresence></button>
+  useLevel(ring, calm)
+  return <button className={`power ${st.k}`} disabled={live === 'none'} aria-label={`${st.t}. ${st.k === 'none' ? '' : st.k === 'muted' ? 'Tap to unmute' : st.k === 'mic' ? 'Tap to allow' : st.k === 'zero' ? 'Tap to turn it up' : st.k === 'tuning' ? 'Tap to hear yourself' : st.k === 'lost' ? 'Tap to use the speaker' : st.k === 'call' ? 'Tap to play anyway' : live === 'off' ? 'Tap to start' : 'Tap to stop'}`} onClick={() => { buzz(live === 'off' || st.k === 'call' ? 'on' : 'off'); T.pressStatus(st.k) }}><span className="power-ic" ref={ring as any}><i /><Icon n="power" size={18} /></span><AnimatePresence mode="popLayout" initial={false}><motion.b key={st.t} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>{st.t}</motion.b></AnimatePresence></button>
 }
 const kind = (id?: string) => ({ bt: 'bt', wired: 'wired' }[id?.split(':')[0] ?? ''] ?? 'sound')
 /** Where the sound goes, and how late it gets there. */
@@ -44,15 +50,15 @@ function Hero() {
   return <section className={`hero h-${look} ${live}`} aria-label="Current sound">
     {look === 'studio' ? <Wave /> : look === 'glass' ? <Orb /> : <div className="grille"><div className="valves">{[0, 1, 2, 3].map(i => <Valve key={i} i={i} />)}</div></div>}
     <div className="hero-row"><button className="hero-step" aria-label="Previous sound" onClick={() => step(-1)}><Icon n="left" size={24} /></button>
-      <motion.div className="hero-name" drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.35} dragSnapToOrigin onDragEnd={end}><AnimatePresence mode="popLayout" initial={false} custom={dir.current}><motion.b key={p ?? ''} custom={dir.current} variants={{ in: (d: number) => ({ x: d * 70, opacity: 0 }), on: { x: 0, opacity: 1 }, out: (d: number) => ({ x: d * -70, opacity: 0 }) }} initial="in" animate="on" exit="out" transition={{ type: 'spring', stiffness: 520, damping: 38, opacity: { duration: 0.1 } }}>{p ?? 'Custom'}</motion.b></AnimatePresence></motion.div>
+      <motion.div className="hero-name" drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.35} dragSnapToOrigin onDragEnd={end}><AnimatePresence mode="popLayout" initial={false} custom={dir.current}><motion.b key={p ?? ''} custom={dir.current} variants={{ in: (d: number) => ({ x: d * 70, opacity: 0 }), on: { x: 0, opacity: 1 }, out: (d: number) => ({ x: d * -70, opacity: 0 }) }} initial="in" animate="on" exit="out" className={(p?.length ?? 0) > 15 ? 'long' : ''} transition={{ type: 'spring', stiffness: 520, damping: 38, opacity: { duration: 0.1 } }}>{p ?? 'Custom'}</motion.b></AnimatePresence></motion.div>
       <button className="hero-step" aria-label="Next sound" onClick={() => step(1)}><Icon n="right" size={24} /></button></div>
     <div className="hero-foot"><AnimatePresence>{(edited || !p) && <motion.span className="hero-acts" initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={{ duration: 0.15 }}><button onClick={act.keep}>Save</button>{edited && <button onClick={act.revert}>Undo changes</button>}</motion.span>}</AnimatePresence><T.Delay /></div></section>
 }
 function AmpCard() {
   const c = T.useChain(), adv = T.useAdv(), tone = T.useTone(), full = c.mode === 2
   return <article className="ph-card amp-card"><T.ModeSwitch />
-    <AnimatePresence mode="wait" initial={false}>{full ? <motion.div key="amp" className="amp-in" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.08 } }} transition={{ duration: 0.18 }}><div className="amp-picks"><T.AmpSelect />{adv && <T.CabSelect />}</div><div className={`tone n${tone.length}`}>{tone.map(p => <T.CKnob key={p.k} p={p} size={adv ? 68 : 62} />)}</div></motion.div>
-      : <motion.p key="off" className="amp-off" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.08 } }}>{T.modeHint[c.mode]}</motion.p>}</AnimatePresence></article>
+    <Grow><AnimatePresence mode="popLayout" initial={false}>{full ? <motion.div key="amp" className="amp-in" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.08 } }} transition={{ duration: 0.18 }}><div className="amp-picks"><T.AmpSelect />{adv && <T.CabSelect />}</div><div className={`tone n${tone.length}`}>{tone.map(p => <T.CKnob key={p.k} p={p} size={adv ? 68 : 62} />)}</div></motion.div>
+      : <motion.p key="off" className="amp-off" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.08 } }}>{T.modeHint[c.mode]}</motion.p>}</AnimatePresence></Grow></article>
 }
 const SimLevel = () => { const a = useS(s => s.amp); return a.state === 'ready' ? <article className="ph-card"><Fader label="Amp sim level" value={a.volume} min={0} max={100} step={1} format={fmt.int} onChange={act.ampVolume} /></article> : null }
 /** Shown until the amp sim is found. */
@@ -69,8 +75,8 @@ const Switch = ({ on, flip, l }: { on: boolean; flip: () => void; l: string }) =
 function Play() {
   const [open, setOpen] = useState<string | null>(null), last = useRef('gate'), c = T.useChain(), eq = T.useEq(), adv = T.useAdv(); if (open) last.current = open
   const m = T.MODULES.find(m => m.id === last.current), name = m ? adv ? m.l : m.easy ?? m.l : 'Equaliser', on = m ? !!c[m.on] && c.mode >= m.needs : eq.on
-  return <div className="ph-play"><PlugIn /><T.QuickSounds /><AmpCard /><div className="tiles">{T.MODULES.map(m => <FxTile key={m.id} m={m} tune={() => setOpen(m.id)} />)}<Tile cls="eqp" name="Equaliser" tip="Low, mid, high" sum={c.eq.some(x => x) ? 'Shaped' : 'Flat'} on={eq.on} tap={() => { buzz(eq.on ? 'off' : 'on'); eq.flip() }} tune={() => setOpen('eq')} /></div><SimLevel />
-    <Sheet open={!!open} close={() => setOpen(null)} title={name} side={<Switch on={on} l={name} flip={() => m ? T.flip(m) : (buzz(eq.on ? 'off' : 'on'), eq.flip())} />}>{m ? <FxSheet m={m} /> : <><p className="dim">Shapes low, middle and high notes.{eq.on ? '' : ' It\'s off, so you won\'t hear changes yet.'}</p><EqFaders /></>}</Sheet></div>
+  return <><div className="hero-wrap"><Hero /></div><div className="home-scroll scroll"><div className="ph-play"><PlugIn /><T.QuickSounds /><AmpCard /><div className="tiles">{T.MODULES.map(m => <FxTile key={m.id} m={m} tune={() => setOpen(m.id)} />)}<Tile cls="eqp" name="Equaliser" tip="Low, mid, high" sum={c.eq.some(x => x) ? 'Shaped' : 'Flat'} on={eq.on} tap={() => { buzz(eq.on ? 'off' : 'on'); eq.flip() }} tune={() => setOpen('eq')} /></div><SimLevel />
+    <Sheet open={!!open} close={() => setOpen(null)} title={name} side={<Switch on={on} l={name} flip={() => m ? T.flip(m) : (buzz(eq.on ? 'off' : 'on'), eq.flip())} />}>{m ? <FxSheet m={m} /> : <><p className="dim">Shapes low, middle and high notes.{eq.on ? '' : ' It\'s off, so you won\'t hear changes yet.'}</p><EqFaders /></>}</Sheet></div></div></>
 }
 
 /* ---------- Pedals ---------- */
@@ -92,7 +98,7 @@ function BigPedal({ m, here }: { m: M; here: boolean }) {
 /* ---------- Bottom ---------- */
 function Volume() {
   const v = useS(s => s.status.volume), bar = useRef<HTMLDivElement>(null), rec = useS(s => s.status.recording), secs = useMeter(m => Math.floor(m.recSecs))
-  useFrame(() => { bar.current?.style.setProperty('--l', fx.out.toFixed(3)); bar.current?.classList.toggle('hot', fx.limit > 0.03) })
+  useLevel(bar); useFrame(() => { bar.current?.classList.toggle('hot', fx.limit > 0.03) })
   return <div className="vol" ref={bar}><T.MuteBtn /><Fader label="Volume" value={v * 100} min={0} max={100} step={1} format={fmt.pct} onChange={x => act.volume(x / 100)} /><button className={`rec-btn ${rec ? 'on' : ''}`} aria-pressed={rec} aria-label={rec ? `Stop recording, ${T.time(secs)}` : 'Record'} onClick={() => { buzz(rec ? 'off' : 'on'); act.record() }}><motion.i layout transition={spring} style={{ borderRadius: rec ? 5 : 20 }} /><span>{rec ? T.time(secs) : 'Rec'}</span></button></div>
 }
 function Dock() {
@@ -104,7 +110,7 @@ function Dock() {
 export function Phone() {
   const page = useS(s => s.page), look = useS(s => s.settings.theme), adv = T.useAdv(), tour = useS(s => s.tour), bt = useS(s => !!s.status.output?.bluetooth && s.status.running), was = useRef(page), dir = useRef(1), bg = useRef<HTMLDivElement>(null), calm = useCalm()
   if (was.current !== page) { dir.current = ORDER.indexOf(page) > ORDER.indexOf(was.current) ? 1 : -1; was.current = page }
-  useFrame(() => bg.current?.style.setProperty('--l', fx.out.toFixed(3)))
+  useLevel(bg)
   useBack(page !== 'play', () => act.page('play')); useBack(tour, () => act.tour(false))
   useEffect(() => { (window as any).riffBack = () => { const f = backs[backs.length - 1]; if (f) f(); return !!f } }, [])
   useEffect(() => { if (!bt || tour || localStorage.getItem('bt-told')) return; const t = setTimeout(() => { if (!get().settings.onboarded || get().toast) return; localStorage.setItem('bt-told', '1'); toast('Bluetooth makes notes arrive a little late', false, { l: 'Why?', f: () => document.querySelector<HTMLElement>('.out')?.click() }) }, 6000); return () => clearTimeout(t) }, [bt, tour])
@@ -112,7 +118,6 @@ export function Phone() {
   let body: ReactNode = page === 'play' ? <Play /> : page === 'stomp' ? <Pedals /> : <T.ToolPage page={page} />
   return <div className={`ph ph-${look} ${adv ? 'adv' : 'simple'} at-${page}`}>{look === 'glass' && <div className="aurora" ref={bg} aria-hidden><i /><i /><i /><i /></div>}
     <Bloom /><header className="ph-top"><Power /><Out /></header>
-    <AnimatePresence initial={false}>{page === 'play' && <motion.div key="hero" className="hero-wrap" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ type: 'spring', stiffness: 380, damping: 38 }}><Hero /></motion.div>}</AnimatePresence>
-    <main className="ph-main"><AnimatePresence mode="popLayout" initial={false} custom={dir.current}><motion.div key={page} className={`ph-page ${page === 'stomp' ? '' : 'scroll'}`} custom={dir.current} variants={{ in: (d: number) => ({ x: d * x, opacity: 0 }), on: { x: 0, opacity: 1 }, out: (d: number) => ({ x: d * -x, opacity: 0, transition: { duration: 0.1 } }) }} initial="in" animate="on" exit="out" transition={{ type: 'spring', stiffness: 420, damping: 38 }}>{body}</motion.div></AnimatePresence></main>
+    <main className="ph-main"><AnimatePresence mode="popLayout" initial={false} custom={dir.current}><motion.div key={page} className={`ph-page ${page === 'stomp' ? '' : page === 'play' ? 'home' : 'scroll'}`} custom={dir.current} variants={{ in: (d: number) => ({ x: d * x, opacity: 0 }), on: { x: 0, opacity: 1 }, out: (d: number) => ({ x: d * -x, opacity: 0, transition: { duration: 0.1, opacity: { duration: 0.08 } } }) }} initial="in" animate="on" exit="out" transition={{ type: 'spring', stiffness: 420, damping: 38, opacity: { delay: 0.06, duration: 0.14 } }}>{body}</motion.div></AnimatePresence></main>
     <Dock /></div>
 }

@@ -42,7 +42,7 @@ class MainActivity : TauriActivity() {
   private var picking: CountDownLatch? = null
   private val pick = registerForActivityResult(ActivityResultContracts.GetContent()) { picked = it; picking?.countDown() }
   private val tick = object : Runnable { override fun run() {
-    val on = Native.state() != 0
+    Devices.call(); val on = Native.state() and 3 != 0
     if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     // Android only lets the guitar through with the screen off if the service started after the microphone was allowed.
     if (on && SystemClock.elapsedRealtime() - RiffService.offAt > 3000 && (!RiffService.running || (!RiffService.withMic && hasMic()))) try { startForegroundService(Intent(this@MainActivity, RiffService::class.java)) } catch (e: Exception) { Log.w("Riffline", "start", e) }

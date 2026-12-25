@@ -26,7 +26,7 @@ const phoneSteps = (adv: boolean, auto: boolean): Step[] => [
   { t: 'Turn the sound on', d: `${auto ? 'Riffline turns on by itself when you plug in your amp sim.' : 'Plug in your amp sim first.'} This button turns the sound on and off.`, at: all('.power') },
   { t: 'Choose where you hear it', d: 'This switches between Bluetooth, wired headphones and your phone\'s speaker, and shows the lag.', at: all('.out') },
   { t: 'Pick a sound', d: 'Swipe the name, or tap an arrow, to try the next one. Change anything you like, then tap Save to keep it.', at: all('.hero') },
-  { t: 'Shape your tone', d: `${adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp.'} Slide a knob sideways to turn it, or tap it for an exact value.`, at: all('.amp-card') },
+  { t: 'Shape your tone', d: `${adv ? 'Direct is your amp sim alone. Effects adds pedals. Full amp uses Riffline\'s own amp, and switches your amp sim\'s off meanwhile.' : 'Amp sim is your amp sim alone. Effects adds pedals. Riffline amp uses Riffline\'s own amp, and switches your amp sim\'s off meanwhile.'} Slide a knob sideways to turn it, or tap it for an exact value.`, at: all('.amp-card') },
   { t: 'Add effects', d: 'Tap one to switch it on or off. Tap its sliders to adjust it.', at: all('.tiles') },
   { t: 'Volume and recording', d: 'These stay here on every page. The red button records what you hear.', at: all('.vol') },
   { t: 'Pedals, loops and more', d: 'The tuner, metronome, recordings and settings are under More. You can switch to Advanced controls in Settings, and see this tour again.', at: all('.tabs') },
@@ -56,10 +56,11 @@ export function Tour() {
   const [n, setN] = useState(0), [box, setBox] = useState<Box | null>(null), [pos, setPos] = useState<{ x: number; y: number } | null>(null), card = useRef<HTMLDivElement>(null), next = useRef<HTMLButtonElement>(null)
   const list = (phone ? phoneSteps : steps)(adv, auto), s = list[n], last = n === list.length - 1, sel = s.at[look], end = () => act.tour(false), go = (d: number) => n + d >= list.length ? end() : setN(Math.max(0, n + d))
   const fit = useCallback(() => { const b = measure(sel), c = card.current; setBox(b); if (c) setPos(place(b, c.offsetWidth, c.offsetHeight)) }, [sel])
-  useLayoutEffect(() => { const el = document.querySelector(sel), pg = el?.closest('.ph-page'); if (!phone) el?.scrollIntoView({ block: 'nearest' }); else if (el && pg) { const a = el.getBoundingClientRect(), b = pg.getBoundingClientRect(); pg.scrollTop += a.top + a.height / 2 - b.top - b.height / 2 } fit(); next.current?.focus({ preventScroll: true })
+  useLayoutEffect(() => { const el = document.querySelector(sel), pg = phone ? el?.closest('.scroll') : null; if (!phone) el?.scrollIntoView({ block: 'nearest' }); else if (el && pg) { const a = el.getBoundingClientRect(), b = pg.getBoundingClientRect(); pg.scrollTop += a.top + a.height / 2 - b.top - b.height / 2 } fit(); next.current?.focus({ preventScroll: true })
     // The page behind may still be settling into place.
     const t = [120, 300, 600].map(ms => setTimeout(fit, ms)); addEventListener('resize', fit); return () => { t.forEach(clearTimeout); removeEventListener('resize', fit) } }, [fit, n])
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') end(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else return; e.preventDefault() }; addEventListener('keydown', f); return () => removeEventListener('keydown', f) })
+  useEffect(() => () => { if (phone) document.querySelector('.home-scroll')?.scrollTo(0, 0) }, []) // leave Play showing its start
   const move = calm ? { duration: 0 } : { type: 'spring' as const, stiffness: 260, damping: 32 }
   return <motion.div className="tour" role="dialog" aria-modal="true" aria-labelledby="tour-t" aria-describedby="tour-d" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
     {box ? <motion.div className="tour-spot" initial={false} animate={{ left: box.x, top: box.y, width: box.w, height: box.h }} transition={move} /> : <div className="tour-dim" />}

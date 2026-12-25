@@ -63,7 +63,7 @@ fn rename_in(dir: &Path, path: &Path, name: &str) -> Result<String, String> {
     let p = inside(dir, path)?; let n = name.trim().trim_end_matches('.').trim_end(); let n = if n.to_lowercase().ends_with(".wav") { n[..n.len() - 4].trim_end() } else { n };
     if n.is_empty() { return Err("Give the recording a name.".into()) } if n.chars().count() > 100 { return Err("That name is too long.".into()) }
     if n.chars().any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c)) { return Err(r#"Names can't use \ / : * ? " < > or |"#.into()) }
-    let stem = n.split('.').next().unwrap_or("").trim_end().to_uppercase(); if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()) { return Err("Windows keeps that name for itself. Pick another.".into()) }
+    let stem = n.split('.').next().unwrap_or("").trim_end().to_uppercase(); if cfg!(windows) && (["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit())) { return Err("Windows keeps that name for itself. Pick another.".into()) }
     let old = p.file_stem().unwrap_or_default().to_string_lossy().to_string(); let to = p.with_file_name(format!("{n}.wav")); if n == old { return Ok(n.into()) }
     if to.exists() && !n.eq_ignore_ascii_case(&old) && n.to_lowercase() != old.to_lowercase() { return Err("Another recording already has that name.".into()) }
     std::fs::rename(&p, &to).map_err(|_| format!("{OS} couldn't rename it. Another program may be using it."))?; Ok(n.into())

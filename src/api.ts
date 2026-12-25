@@ -21,6 +21,8 @@ export interface Dev { id: string; name: string; isDefault: boolean; bluetooth: 
 export interface Status {
   inputs: Dev[]; outputs: Dev[]; input: Dev | null; output: Dev | null; live: boolean; running: boolean; outRunning: boolean; muted: boolean; volume: number; error: string | null
   latencyMs: number; inRate: number; outRate: number; low: boolean; underruns: number; recording: boolean; metro: boolean; playing: string | null; playSecs: number; irName: string | null; tuner: boolean; feedbackRisk: boolean; mic: boolean
+  /** Phone only: paused for a call, stopped because the headphones went, and on with nothing to play yet. */
+  held: boolean; lost: boolean; waiting: boolean
 }
 export interface Pitch { hz: number; note: string; octave: number; cents: number }
 export interface Meter { input: number; l: number; r: number; gate: number; limit: number; wave: number[]; loopState: number; loopPos: number; loopSecs: number; loopTurn: number; loopGone: boolean; beat: number; beatInBar: number; recSecs: number; playPos: number; pitch: Pitch | null }
@@ -30,7 +32,7 @@ export interface Preset { name: string; style: string; chain: Chain; ampVolume: 
 export interface Rec { name: string; path: string; secs: number; modified: number }
 export interface Idea { name: string; why: string; chain: Chain }
 export interface News { state: 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'failed' | 'installing'; version: string; notes: string; error: string; portable: boolean }
-export interface Boot { update: News; version: string; gemini: boolean; settings: Settings; status: Status; presets: Preset[]; amp: AmpState; folder: string; layers: Layer[] }
+export interface Boot { /** What to say if saved files couldn't be read. */ lost?: string | null; update: News; version: string; gemini: boolean; settings: Settings; status: Status; presets: Preset[]; amp: AmpState; folder: string; layers: Layer[] }
 
 export const native = '__TAURI_INTERNALS__' in window
 export const isMini = location.search.includes('mini')

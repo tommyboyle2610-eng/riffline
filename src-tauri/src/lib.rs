@@ -20,14 +20,14 @@ type St<'a> = State<'a, App>;
 type R<T> = Result<T, String>;
 fn eng(a: &App) -> std::sync::MutexGuard<'_, Engine> { a.eng.lock().unwrap_or_else(|e| e.into_inner()) }
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]
-struct Boot { phone: bool, update: update::News, version: String, gemini: bool, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
+struct Boot { lost: Option<String>, phone: bool, update: update::News, version: String, gemini: bool, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
 #[derive(Clone, Serialize)] struct Sync { src: String, settings: Settings }
 
 fn push(app: &AppHandle) { let a = app.state::<App>(); let s = eng(&a).status(); let mut l = a.last.lock().unwrap(); if *l != s { *l = s.clone(); drop(l); let _ = app.emit("status", s); } }
 fn sync(app: &AppHandle, src: &str) { let s = eng(&app.state::<App>()).s.clone(); let _ = app.emit("settings", Sync { src: src.into(), settings: s }); push(app) }
 fn all_presets(a: &App) -> Vec<Preset> { let mut v = settings::factory(); v.extend(a.presets.lock().unwrap().iter().cloned()); v }
 
-#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let e = eng(&a); Boot { phone: cfg!(mobile), update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: if cfg!(mobile) { "Music, then Riffline".into() } else { recorder::folder().to_string_lossy().into() } } }
+#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let e = eng(&a); Boot { lost: if cfg!(mobile) { settings::lost() } else { None }, phone: cfg!(mobile), update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: if cfg!(mobile) { "Music, then Riffline".into() } else { recorder::folder().to_string_lossy().into() } } }
 #[tauri::command(async)] fn set_chain(w: WebviewWindow, a: St, chain: Chain, preset: Option<String>) { { let mut e = eng(&a); e.set_chain(chain); e.s.preset = preset; } sync(w.app_handle(), w.label()) }
 #[tauri::command(async)] fn set_volume(w: WebviewWindow, a: St, v: f32) { eng(&a).set_volume(v); push(w.app_handle()) }
 #[tauri::command(async)] fn set_mute(app: AppHandle, a: St, on: bool) { eng(&a).set_mute(on); push(&app) }
@@ -132,12 +132,23 @@ fn watch(app: AppHandle) -> impl Fn(amp::AmpState) + Send + 'static {
 #[cfg(mobile)] fn open_main(_: &AppHandle) {}
 #[cfg(mobile)] fn quit_app(_: &AppHandle) { leave(); let _ = phone::ask("quit", ""); }
 #[cfg(mobile)] static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-#[cfg(mobile)] pub(crate) fn seen(on: bool) { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { eng(&h.state::<App>()).hidden(!on); push(&h) }); } }
-#[cfg(mobile)] pub(crate) fn busy() -> i32 { APP.get().map_or(0, |h| { let s = h.state::<App>().last.lock().unwrap_or_else(|e| e.into_inner()).clone(); (s.out_running || s.running) as i32 | (s.recording as i32) << 1 }) }
+#[cfg(mobile)] pub(crate) fn seen() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { /* the latest, whichever thread gets here first */ eng(&h.state::<App>()).hidden(!phone::VISIBLE.load(Ordering::Relaxed)); push(&h) }); } }
+#[cfg(mobile)] pub(crate) fn busy() -> i32 { APP.get().map_or(0, |h| { let s = h.state::<App>().last.lock().unwrap_or_else(|e| e.into_inner()).clone(); (s.out_running || s.running) as i32 | (s.recording as i32) << 1 | (s.waiting as i32) << 2 | (s.held as i32) << 3 }) }
+/// A phone call has started or ended.
+#[cfg(mobile)] pub(crate) fn call() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { { let a = h.state::<App>(); let mut e = eng(&a); e.hold(phone::CALL.load(Ordering::Relaxed)) } push(&h) }); } }
+/// While Riffline is out of sight and silent, the amp sim has its own sound back. Android may close the app at any time then, without a word.
+#[cfg(mobile)] fn rest(h: AppHandle) {
+    let (mut idle, mut resting) = (0, false);
+    loop {
+        std::thread::sleep(Duration::from_secs(1)); idle = if phone::VISIBLE.load(Ordering::Relaxed) || busy() & 3 != 0 { 0 } else { idle + 1 }; let want = idle >= 2; if want == resting { continue }
+        let a = h.state::<App>(); if a.quitting.load(Ordering::Relaxed) { return } let on = { let e = eng(&a); e.s.chain.mode == 2 && e.status().input.is_some_and(|d| d.is_amp) };
+        if !on { resting = want; continue } if a.amp.get().state != "ready" { continue } if follow(&a, if want { 0 } else { 2 }).is_ok() { resting = want }
+    }
+}
 /// The player has just allowed the microphone, so start listening.
 #[cfg(mobile)] pub(crate) fn allowed() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { eng(&h.state::<App>()).set_live(true); push(&h) }); } }
 /// Everything that makes sound stops, from the notification's button.
-#[cfg(mobile)] pub(crate) fn silence() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { { let a = h.state::<App>(); let mut e = eng(&a); let _ = e.record(false); e.set_metro(false); e.looper(dsp::LoopCmd::Stop); let _ = e.play(None); e.set_live(false) } push(&h) }); } }
+#[cfg(mobile)] pub(crate) fn silence() { if let Some(h) = APP.get() { let h = h.clone(); std::thread::spawn(move || { { let a = h.state::<App>(); eng(&a).off(); } push(&h) }); } }
 /// Saves everything and gives the amp sim its own sound back before Android closes the app. A second caller waits for the first, so nothing ends the app halfway.
 #[cfg(mobile)] pub(crate) fn leave() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| if let Some(h) = APP.get() { let a = h.state::<App>(); a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown(); let_go(h) }) }
 #[cfg(desktop)] fn hide_main(app: &AppHandle) { if let Some(w) = app.get_webview_window("main") { let _ = w.hide(); } eng(&app.state::<App>()).hidden(true); push(app) }
@@ -158,9 +169,9 @@ fn let_go(app: &AppHandle) { let a = app.state::<App>(); if a.amp.get().state ==
     let s = settings::load(); let amp_on = s.amp_control;
     tauri::Builder::default().setup(move |app| {
         let h = app.handle().clone(); let h2 = h.clone(); let amp = Amp::start(amp_on, watch(h2)); app.manage(update::Updates::default());
-        let e = Arc::new(Mutex::new(Engine::new(s))); app.manage(App { eng: e.clone(), amp, trail: Mutex::new(Trail::from(&settings::load_trail())), presets: Mutex::new(settings::load_presets()), quitting: AtomicBool::new(false), last: Mutex::new(Status::default()) }); let _ = APP.set(h.clone()); { let h = h.clone(); std::thread::spawn(move || if let Some(t) = settings::lost() { std::thread::sleep(Duration::from_secs(3)); let _ = h.emit("problem", t); }); }
+        let e = Arc::new(Mutex::new(Engine::new(s))); app.manage(App { eng: e.clone(), amp, trail: Mutex::new(Trail::from(&settings::load_trail())), presets: Mutex::new(settings::load_presets()), quitting: AtomicBool::new(false), last: Mutex::new(Status::default()) }); let _ = APP.set(h.clone());
         for c in app.config().app.windows.clone() { tauri::WebviewWindowBuilder::from_config(app.handle(), &c)?.build()?; }
-        let (e1, h1) = (e.clone(), h.clone()); std::thread::spawn(move || loop { let said = { let mut e = e1.lock().unwrap_or_else(|e| e.into_inner()); e.tick(); e.said.take() }; match said { Some(Ok(n)) => { let _ = h1.emit("saved", n); } Some(Err(e)) => { let _ = h1.emit("problem", e); } None => {} } push(&h1); std::thread::sleep(Duration::from_millis(900)) });
+        let h4 = h.clone(); std::thread::spawn(move || rest(h4)); let (e1, h1) = (e.clone(), h.clone()); std::thread::spawn(move || loop { let said = { let mut e = e1.lock().unwrap_or_else(|e| e.into_inner()); e.tick(); e.said.take() }; match said { Some(Ok(n)) => { let _ = h1.emit("saved", n); } Some(Err(e)) => { let _ = h1.emit("problem", e); } None => {} } push(&h1); std::thread::sleep(Duration::from_millis(900)) });
         let (mut seen, h3) = (vec![], h.clone()); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(33)); let (m, ly) = { let mut g = e.lock().unwrap_or_else(|e| e.into_inner()); (g.meter(), g.layers()) }; if ly != seen { let _ = h3.emit("layers", ly.clone()); seen = ly } if phone::VISIBLE.load(Ordering::Relaxed) { let _ = h3.emit("meter", m); } });
         std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(8)); loop { if eng(&h.state::<App>()).s.auto_update { update::check(&h) } std::thread::sleep(Duration::from_secs(12 * 3600)) } });
         Ok(())

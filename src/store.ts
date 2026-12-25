@@ -40,13 +40,13 @@ export const toast = (text: string, bad = false, action?: Action) => { const id 
 /** A finished recording, with a way to hear it. */
 const saved = (n: string) => toast(`Saved ${n}`, false, S.page === 'recordings' ? undefined : { l: 'Listen', f: () => act.page('recordings') })
 /** A free name for a new version of the sound that's playing. */
-export const suggest = () => { const p = current(S); if (!p) return 'My sound'; let n = 2; const base = p.name.replace(/ \d+$/, ''); while (S.presets.some(x => x.name.toLowerCase() === `${base} ${n}`.toLowerCase())) n++; return `${base} ${n}` }
+export const suggest = () => { const p = current(S), base = p ? p.name.replace(/ \d+$/, '') : 'My sound', taken = (t: string) => S.presets.some(x => x.name.toLowerCase() === t.toLowerCase()); if (!p && !taken(base)) return base; let n = 2; while (taken(`${base} ${n}`)) n++; return `${base} ${n}` }
 let gemJob = 0
 export const closeToast = () => set({ toast: null })
 export const run = async <T,>(cmd: string, a: Record<string, unknown> = {}) => { try { return await call<T>(cmd, a) } catch (e) { toast(String(e), true); return undefined } }
 
 export async function start() {
-  const b = await call<Boot>('boot'); S = { ...b, page: (!native && new URLSearchParams(location.search).get('page') as Page) || 'play', toast: null, draft: '', heard: false, asking: false, tour: false, made: null, gem: { busy: null, text: '', bad: null } }; look(b.settings.theme)
+  const b = await call<Boot>('boot'); S = { ...b, page: (!native && new URLSearchParams(location.search).get('page') as Page) || 'play', toast: null, draft: '', heard: false, asking: false, tour: false, made: null, gem: { busy: null, text: '', bad: null } }; look(b.settings.theme); if (b.lost) setTimeout(() => toast(b.lost!, true), 600)
   let warned = false
   on('update', (u: News) => { const was = S.update.state; set({ update: u }); if (u.state === 'ready' && was !== 'ready') toast(`Riffline ${u.version} is ready`, false, { l: 'See update', f: () => act.page('settings') }) })
   on('ask-close', () => set({ asking: true }))

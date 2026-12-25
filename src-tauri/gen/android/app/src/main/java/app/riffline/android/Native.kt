@@ -23,7 +23,9 @@ object Native {
   @JvmStatic external fun devices(json: String)
   @JvmStatic external fun mic(on: Boolean)
   @JvmStatic external fun visible(on: Boolean)
-  /** 1 while there's sound to keep going, 2 while recording. */
+  /** A phone call has started or ended. */
+  @JvmStatic external fun call(on: Boolean)
+  /** Adds up 1 while there's sound to keep going, 2 while recording, 4 while on but waiting, 8 during a phone call. */
   @JvmStatic external fun state(): Int
   @JvmStatic external fun silence()
   /** Saves everything and lets go of the amp sim. The process has to end afterwards. */

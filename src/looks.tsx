@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { ReactNode, useId, useRef } from 'react'
+import { ReactNode, useEffect, useId, useRef } from 'react'
 import { win } from './api'
 import { Fader, fmt, Icon, Logo, spring, useCalm } from './controls'
 import { Glass } from './glassfx'
@@ -45,10 +45,11 @@ export function AmpLook() {
 
 /* ---------- Studio ---------- */
 export function Wave() {
-  const r = useRef<HTMLCanvasElement>(null), seen = useRef('')
+  const r = useRef<HTMLCanvasElement>(null), seen = useRef(''), col = useRef(''), look = useS(s => s.settings.theme); useEffect(() => { col.current = '' }, [look])
   useFrame(() => { const c = r.current; if (!c) return; const d = devicePixelRatio, w = c.clientWidth, h = c.clientHeight, key = `${fx.head} ${w} ${h} ${d}`; if (key === seen.current) return; seen.current = key; if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d) } const g = c.getContext('2d')!; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h)
-    const N = 256, bw = w / N, m = h / 2, col = getComputedStyle(c).color; g.fillStyle = col
-    for (let i = 0; i < N; i++) { const k = (fx.head + i * 2) % 512, v = Math.max(Math.abs(fx.hist[k]), Math.abs(fx.hist[(k + 1) % 512])), y = Math.max(0.75, Math.pow(v, 0.6) * m * 0.95), a = i / N; g.globalAlpha = 0.16 + a * a * 0.84; g.beginPath(); g.roundRect(i * bw, m - y, Math.max(1, bw * 0.58), y * 2, 2); g.fill() } g.globalAlpha = 1 })
+    const N = 256, bw = w / N, m = h / 2; g.fillStyle = col.current ||= getComputedStyle(c).color
+    // Bars of about the same strength are drawn together, which costs far less than one at a time.
+    for (let i = 0; i < N; i++) { if (i % 16 === 0) { const a = (i + 8) / N; g.globalAlpha = 0.16 + a * a * 0.84; g.beginPath() } const k = (fx.head + i * 2) % 512, v = Math.max(Math.abs(fx.hist[k]), Math.abs(fx.hist[(k + 1) % 512])), y = Math.max(0.75, Math.pow(v, 0.6) * m * 0.95); g.roundRect(i * bw, m - y, Math.max(1, bw * 0.58), y * 2, 2); if (i % 16 === 15) g.fill() } g.globalAlpha = 1 })
   return <canvas ref={r} className="wave" role="img" aria-label="Live output waveform" />
 }
 const Strip = ({ m }: { m: (typeof T.MODULES)[0] }) => { const c = T.useChain(), ps = T.useParams(m), on = !!c[m.on] && c.mode >= m.needs, name = T.useName(m); return <article title={m.tip} className={`strip s-${m.id} ${on ? 'on' : ''}`}><button className="strip-head" role="switch" aria-checked={on} onClick={() => T.flip(m)}><i /><span>{name}</span></button><div className="strip-knobs">{ps.map(p => <T.CKnob key={p.k} p={p} size={ps.length > 1 ? 44 : 56} />)}</div></article> }
