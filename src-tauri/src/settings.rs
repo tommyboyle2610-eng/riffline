@@ -80,7 +80,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             chain: Chain::default(), input_id: None, output_id: None, out_volumes: HashMap::new(), margins: HashMap::new(),
-            theme: "amp".into(), onboarded: false, advanced: false, auto_connect: true, tray: true, close_asked: false, mini: false, hotkeys: true, autostart: false,
+            theme: "studio".into(), onboarded: false, advanced: false, auto_connect: true, tray: true, close_asked: false, mini: false, hotkeys: true, autostart: false,
             auto_update: true, amp_control: true, low_latency: true, reduce_motion: false, extra_buffer: 0.0,
             bpm: 100.0, beats: 4, metro_vol: 0.5, loop_vol: 0.9, tuner_mute: true, ir_path: None, preset: Some("Straight through".into()),
         }
@@ -96,10 +96,6 @@ pub struct Preset {
     #[serde(default)] pub factory: bool,
 }
 
-/// What was in each amp sim slot before Riffline replaced it, oldest first, as hex.
-pub type Slots = std::collections::BTreeMap<u8, Vec<String>>;
-pub fn load_slots() -> Slots { read("amp-slots.json").unwrap_or_default() }
-pub fn save_slots(s: &Slots) -> Result<(), String> { write("amp-slots.json", serde_json::to_string_pretty(s).unwrap()) }
 pub fn load_trail() -> String { std::fs::read_to_string(dir().join("amp-trail.json")).unwrap_or_default() }
 pub fn save_trail(s: String) { let _ = write("amp-trail.json", s); }
 pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }

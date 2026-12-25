@@ -1,9 +1,9 @@
-pub mod amp; pub mod convert; pub mod dsp; pub mod engine; pub mod recorder; pub mod resample; pub mod settings; pub mod trail; pub mod gemini; pub mod update; pub mod tuner; pub mod wasapi;
+pub mod amp; pub mod dsp; pub mod engine; pub mod recorder; pub mod resample; pub mod settings; pub mod trail; pub mod gemini; pub mod update; pub mod tuner; pub mod wasapi;
 use amp::{Amp, Cmd};
 use engine::{Engine, Status};
 use serde::Serialize;
 use serde_json::Value;
-use trail::{Sent, Trail};
+use trail::Trail;
 use settings::{Chain, Preset, Settings};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
@@ -16,14 +16,14 @@ type St<'a> = State<'a, App>;
 type R<T> = Result<T, String>;
 fn eng(a: &App) -> std::sync::MutexGuard<'_, Engine> { a.eng.lock().unwrap_or_else(|e| e.into_inner()) }
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]
-struct Boot { update: update::News, version: String, gemini: bool, on_amp: Option<Sent>, amp_backups: Vec<u8>, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
+struct Boot { update: update::News, version: String, gemini: bool, settings: Settings, status: Status, presets: Vec<Preset>, amp: amp::AmpState, folder: String, layers: Vec<engine::LayerInfo> }
 #[derive(Clone, Serialize)] struct Sync { src: String, settings: Settings }
 
 fn push(app: &AppHandle) { let a = app.state::<App>(); let s = eng(&a).status(); let mut l = a.last.lock().unwrap(); if *l != s { *l = s.clone(); drop(l); let _ = app.emit("status", s); } }
 fn sync(app: &AppHandle, src: &str) { let s = eng(&app.state::<App>()).s.clone(); let _ = app.emit("settings", Sync { src: src.into(), settings: s }); push(app) }
 fn all_presets(a: &App) -> Vec<Preset> { let mut v = settings::factory(); v.extend(a.presets.lock().unwrap().iter().cloned()); v }
 
-#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let on_amp = a.trail.lock().unwrap_or_else(|e| e.into_inner()).sent.clone(); let e = eng(&a); Boot { update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), on_amp, amp_backups: settings::load_slots().into_keys().collect(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: recorder::folder().to_string_lossy().into() } }
+#[tauri::command(async)] fn boot(app: AppHandle, a: St) -> Boot { let e = eng(&a); Boot { update: update::news(&app), version: app.package_info().version.to_string(), gemini: gemini::key().is_some(), settings: e.s.clone(), status: e.status(), layers: e.layers(), presets: all_presets(&a), amp: a.amp.get(), folder: recorder::folder().to_string_lossy().into() } }
 #[tauri::command(async)] fn set_chain(w: WebviewWindow, a: St, chain: Chain, preset: Option<String>) { { let mut e = eng(&a); e.set_chain(chain); e.s.preset = preset; } sync(w.app_handle(), w.label()) }
 #[tauri::command(async)] fn set_volume(w: WebviewWindow, a: St, v: f32) { eng(&a).set_volume(v); push(w.app_handle()) }
 #[tauri::command(async)] fn set_mute(app: AppHandle, a: St, on: bool) { eng(&a).set_mute(on); push(&app) }
@@ -48,38 +48,13 @@ fn release(app: &AppHandle, a: &App, path: &str) -> R<()> { let mut e = eng(a); 
     let p = f.into_path().map_err(|e| e.to_string())?.to_string_lossy().to_string(); { let mut e = eng(&a); e.load_ir(&p)?; let mut c = e.s.chain; c.cab = 6; c.cab_on = true; e.set_chain(c); } sync(&app, "rust"); Ok(Some(p))
 }
 #[tauri::command(async)] fn amp_volume(a: St, v: u16) { a.amp.send(Cmd::Volume(v)) }
-#[derive(Serialize)] struct Saved { backups: Vec<u8>, playing: bool }
-/// The amp sim pauses its sound while it stores or switches, so that isn't counted as crackling.
-fn quietly<T>(a: &App, f: impl FnOnce() -> T) -> T { let sh = eng(a).sh.clone(); sh.storing.store(true, Ordering::Relaxed); let r = f(); std::thread::sleep(Duration::from_millis(250)); sh.storing.store(false, Ordering::Relaxed); r }
-/// Saves a sound to one of the amp sim's slots and has it play, after keeping a copy of what was there.
-/// `own` keeps the amp sim's current sound; otherwise Riffline's sound is turned into the amp sim's settings.
-#[tauri::command(async)] fn save_to_amp(a: St, slot: u8, own: bool, name: String) -> R<Saved> {
-    let mut t = a.trail.lock().unwrap_or_else(|e| e.into_inner()); let same = |e: String| format!("Couldn't save to the amp sim: {e}. Nothing was changed.");
-    let (home, now) = a.amp.now().map_err(same)?; let (c, preset) = { let e = eng(&a); (e.s.chain, e.s.preset.clone()) }; let new = if own { t.own(home, now) } else { convert::to_amp(&c, &now) };
-    let old = a.amp.slot(slot).map_err(same)?; let mut b = settings::load_slots(); b.entry(slot).or_default().push(settings::hex(&old)); settings::save_slots(&b).map_err(same)?;
-    quietly(&a, || { a.amp.save(slot, new).map_err(|e| format!("Saving to slot {} may not have worked: {e}. What was there is backed up, so you can put it back.", slot + 1))?;
-        if !own { t.made(&new) } let playing = a.amp.play(slot, None).is_ok(); t.saved(slot, home, now, (!own).then(|| Sent { name, slot, own, playing, chain: c, preset })); settings::save_trail(t.text());
-        Ok(Saved { backups: b.into_keys().collect(), playing }) })
+/// Keeps the amp sim in step with the signal path: its own sound for Direct and Effects, switched off under Riffline's amp. Nothing is saved to it.
+fn follow(a: &App, mode: u8) -> R<()> {
+    let mut t = a.trail.lock().unwrap_or_else(|e| e.into_inner()); let (at, live) = a.amp.now().map_err(|e| format!("The amp sim couldn't be reached: {e}."))?; let m = t.follow(mode, at, live);
+    if m.live != live { a.amp.edit(m.live).map_err(|e| format!("The amp sim didn't change over: {e}."))? }
+    let old = t.text(); t.moved(&m); let new = t.text(); if new != old { settings::save_trail(new) } Ok(())
 }
-#[tauri::command(async)] fn undo_amp_save(a: St, slot: u8) -> R<Saved> {
-    let mut t = a.trail.lock().unwrap_or_else(|e| e.into_inner());
-    let mut b = settings::load_slots(); let v = b.get(&slot).ok_or("There's no backup for that slot.")?; let d = v.last().and_then(|h| settings::unhex(h)).and_then(|d| amp::valid(&d)).ok_or("That backup is damaged, so it wasn't used.")?; let fail = |e: String| format!("Couldn't put slot {} back: {e}. The backup is still here.", slot + 1);
-    let (at, _) = a.amp.now().map_err(fail)?;
-    quietly(&a, || { a.amp.save(slot, d).map_err(fail)?; if let Some(v) = b.get_mut(&slot) { v.pop(); if v.is_empty() { b.remove(&slot); } } settings::save_slots(&b)?;
-        // Only move the amp sim if it's playing the slot that just changed.
-        let playing = t.undone(slot, at).map_or(true, |(s, live)| a.amp.play(s, live).is_ok()); settings::save_trail(t.text());
-        Ok(Saved { backups: b.into_keys().collect(), playing }) })
-}
-/// Keeps the amp sim in step with the signal path: its own sound for Direct and Effects, switched off under Riffline's amp. Nothing is saved to it. True if it changed.
-fn follow(a: &App, mode: u8, fresh: bool) -> R<bool> {
-    let mut t = a.trail.lock().unwrap_or_else(|e| e.into_inner()); let (at, live) = a.amp.now().map_err(|e| format!("The amp sim couldn't be reached: {e}."))?;
-    let b = settings::load_slots(); let first = |s: u8| b.get(&s).and_then(|v| v.iter().filter_map(|h| settings::unhex(h)).filter_map(|d| amp::valid(&d)).next());
-    let Some(m) = t.follow(mode, fresh, at, live, first) else { return Ok(false) }; let go = (m.slot, m.live) != (at, live);
-    if go { if m.slot == at { a.amp.edit(m.live) } else { quietly(a, || a.amp.play(m.slot, Some(m.live))) }.map_err(|e| format!("The amp sim didn't change over: {e}."))? }
-    let old = t.text(); t.moved(&m); let new = t.text(); if new != old { settings::save_trail(new) } Ok(go)
-}
-#[tauri::command(async)] fn amp_follow(a: St, mode: u8, fresh: bool) -> R<bool> { follow(&a, mode, fresh) }
-#[tauri::command(async)] fn amp_backups() -> Vec<u8> { settings::load_slots().into_keys().collect() }
+#[tauri::command(async)] fn amp_follow(a: St, mode: u8) -> R<()> { follow(&a, mode) }
 #[tauri::command] async fn update_check(app: AppHandle) { update::check(app).await }
 #[tauri::command(async)] fn update_install(app: AppHandle, a: St) -> R<()> { if eng(&a).recording() { return Err("Stop recording first, then update.".into()) } update::install(&app, || { a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown(); let_go(&app) }) }
 #[tauri::command(async)] fn gemini_key(key: Option<String>) -> R<bool> { match key { Some(k) => gemini::set_key(&k)?, None => gemini::forget_key() } Ok(gemini::key().is_some()) }
@@ -120,7 +95,7 @@ fn show_mini(app: &AppHandle, on: bool) { if let Some(w) = app.get_webview_windo
 fn quit_app(app: &AppHandle) { let a = app.state::<App>(); a.quitting.store(true, Ordering::Relaxed); eng(&a).shutdown();
     // Give the amp sim its own sound back and let go of it before the app ends.
     let app = app.clone(); std::thread::spawn(move || { let_go(&app); app.exit(0) }); }
-fn let_go(app: &AppHandle) { let a = app.state::<App>(); if a.amp.get().state == "ready" { let _ = follow(&a, 0, false); } a.amp.close() }
+fn let_go(app: &AppHandle) { let a = app.state::<App>(); if a.amp.get().state == "ready" { let _ = follow(&a, 0); } a.amp.close() }
 fn hotkeys(app: &AppHandle, on: bool) -> R<()> {
     let g = app.global_shortcut(); let _ = g.unregister_all(); if !on { return Ok(()) }
     for k in ["ctrl+alt+m", "ctrl+alt+r"] { if g.register(k).is_err() { let _ = g.unregister_all(); return Err(format!("Another program already uses {}.", if k.ends_with('m') { "Ctrl+Alt+M" } else { "Ctrl+Alt+R" })) } } Ok(())
@@ -158,6 +133,6 @@ pub fn run() {
             let app = w.app_handle(); let a = app.state::<App>(); if a.quitting.load(Ordering::Relaxed) { return } api.prevent_close();
             if w.label() == "mini" { { let mut e = eng(&a); e.s.mini = false; e.touch(); } let _ = w.hide(); sync(app, "rust") } else { let (tray, asked) = { let e = eng(&a); (e.s.tray, e.s.close_asked || !e.s.onboarded) }; if !tray { quit_app(app) } else if asked { hide_main(app) } else { let _ = app.emit("ask-close", ()); } }
         })
-        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, play, open_folder, pick_ir, amp_volume, save_to_amp, undo_amp_save, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, amp_backups, close_choice, save_preset, delete_preset, set_option, show_main, quit, ready])
+        .invoke_handler(tauri::generate_handler![boot, set_chain, set_volume, set_mute, set_live, select_device, set_metro, looper, layer, set_tuner, record, recordings, rename_recording, delete_recording, play, open_folder, pick_ir, amp_volume, amp_follow, update_check, update_install, gemini_key, gemini_make, gemini_site, close_choice, save_preset, delete_preset, set_option, show_main, quit, ready])
         .run(tauri::generate_context!()).expect("Riffline couldn't start");
 }

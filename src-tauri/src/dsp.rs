@@ -25,7 +25,7 @@ pub struct Shared {
     pub loop_state: AtomicU32, pub loop_pos: AF, pub loop_secs: AF, pub loop_turn: AtomicU32, pub loop_gone: AtomicBool, pub layers: [LayerPub; LAYERS],
     pub beat: AtomicU32, pub beat_in_bar: AtomicU32,
     pub play_frames: AtomicU32, pub play_ended: AtomicBool,
-    pub underruns: AtomicU32, pub latency: AF, /** Safety margin in ms for this output, and how much more the current run has needed. */ pub margin: AF, pub bump: AF, /** The amp sim is storing a preset, which pauses its sound. Not a dropout. */ pub storing: AtomicBool, pub tuner: AtomicBool,
+    pub underruns: AtomicU32, pub latency: AF, /** Safety margin in ms for this output, and how much more the current run has needed. */ pub margin: AF, pub bump: AF, pub tuner: AtomicBool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)] pub enum LoopCmd { Main, Stop, Undo, Restore, Clear }
 pub enum Msg {
@@ -407,7 +407,7 @@ impl Dsp {
     pub fn process(&mut self, out: &mut [Fr]) { while let Ok(m) = self.rx.pop() { self.handle(m) } for chunk in out.chunks_mut(16384) { self.block(chunk) } }
     fn block(&mut self, out: &mut [Fr]) {
         let mut buf = std::mem::take(&mut self.scratch); let n = out.len();
-        match &mut self.input { Some(i) => { i.storing = self.sh.storing.load(Relaxed); i.pull(&mut buf[..n]); let u = i.underruns; self.sh.latency.set(i.latency_ms()); self.sh.bump.set(i.bump_ms()); if u != self.seen_under { self.sh.underruns.fetch_add(u - self.seen_under, Relaxed); self.seen_under = u } } None => buf[..n].fill([0.0; 2]) }
+        match &mut self.input { Some(i) => { i.pull(&mut buf[..n]); let u = i.underruns; self.sh.latency.set(i.latency_ms()); self.sh.bump.set(i.bump_ms()); if u != self.seen_under { self.sh.underruns.fetch_add(u - self.seen_under, Relaxed); self.seen_under = u } } None => buf[..n].fill([0.0; 2]) }
         let (mut ip, mut ol, mut or, mut lim) = (0f32, 0f32, 0f32, 1f32); let sr = self.sr; let ks = 1.0 / (0.012 * sr); let kd = 1.0 / (0.004 * sr);
         let tuning = self.sh.tuner.load(Relaxed);
         for i in 0..n {
@@ -498,7 +498,6 @@ mod tests {
         for _ in 0..30000 { acc += 480.0 * 1.00015; while acc >= 1.0 { r.inp.push([0.1; 2]).expect("backlog grew"); acc -= 1.0 } r.d.process(&mut b) }
         assert_eq!(r.sh.underruns.load(Relaxed), 0); assert!(200_000 - r.inp.slots() < 3000, "backlog {}", 200_000 - r.inp.slots());
     }
-    #[test] fn storing_a_preset_is_not_a_dropout() { let mut r = rig(48000.0, 48000.0); play(&mut r, 48000.0, 0.5, |_| 0.1); r.sh.storing.store(true, Relaxed); let mut b = vec![[0.0; 2]; 480]; for _ in 0..20 { r.d.process(&mut b) } assert_eq!(r.sh.underruns.load(Relaxed), 0); assert_eq!(r.sh.bump.get(), 0.0); r.sh.storing.store(false, Relaxed); let o = play(&mut r, 48000.0, 1.0, |i| 0.2 * (i as f32 * 0.05).sin()); assert!(rms(&o[24000..]) > 0.1) }
     #[test] fn dropout_recovers() { let mut r = rig(48000.0, 48000.0); play(&mut r, 48000.0, 0.5, |_| 0.1); let mut b = vec![[0.0; 2]; 480]; for _ in 0..20 { r.d.process(&mut b) } assert_eq!(r.sh.underruns.load(Relaxed), 1); let o = play(&mut r, 48000.0, 1.0, |i| 0.2 * (i as f32 * 0.05).sin()); assert!(rms(&o[24000..]) > 0.1) }
     #[test] fn looper_records_layers_undoes_and_clears() {
         let mut r = rig(48000.0, 48000.0); let s = |r: &Rig| r.sh.loop_state.load(Relaxed); let tone = |i: usize| 0.2 * (i as f32 * 0.05).sin();

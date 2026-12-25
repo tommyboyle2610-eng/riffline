@@ -47,11 +47,11 @@ pub fn offline(src: &[Fr], in_rate: f64, out_rate: f64) -> Vec<Fr> {
 /// Live input: pulls from the capture thread, converts sample rate and follows clock drift.
 pub struct InputSrc {
     cons: Consumer<Fr>, sinc: Sinc, made_for: f64, in_rate: f64, step: f64, in_period: f64, base_target: f64, bump: f64,
-    avg: f64, primed: bool, fade: f32, pub underruns: u32, pub storing: bool,
+    avg: f64, primed: bool, fade: f32, pub underruns: u32,
 }
 impl InputSrc {
     pub fn new(cons: Consumer<Fr>, in_rate: f64, in_period: f64) -> Self {
-        InputSrc { cons, sinc: Sinc::new(in_rate, 48000.0), made_for: 48000.0, in_rate, step: 1.0, in_period, base_target: 0.0, bump: 0.0, avg: 0.0, primed: false, fade: 0.0, underruns: 0, storing: false }
+        InputSrc { cons, sinc: Sinc::new(in_rate, 48000.0), made_for: 48000.0, in_rate, step: 1.0, in_period, base_target: 0.0, bump: 0.0, avg: 0.0, primed: false, fade: 0.0, underruns: 0 }
     }
     /// Builds the filter for this output rate. Slow, so call it before handing the input to the audio thread.
     pub fn prepare(&mut self, out_rate: f64) { if (self.made_for - out_rate).abs() > 0.5 { self.sinc = Sinc::new(self.in_rate, out_rate); self.made_for = out_rate } }
@@ -82,7 +82,7 @@ impl InputSrc {
                     Ok(f) => { self.sinc.push(f); self.sinc.frac -= 1.0 }
                     Err(_) => {
                         // Ran dry: go quiet, then restart with a slightly deeper buffer.
-                        self.primed = false; self.sinc.frac = 0.0; if self.cons.is_abandoned() { out[i..].fill([0.0; 2]); return } if !self.storing { self.underruns += 1;
+                        self.primed = false; self.sinc.frac = 0.0; if self.cons.is_abandoned() { out[i..].fill([0.0; 2]); return } { self.underruns += 1;
                         self.bump = (self.bump + self.in_rate * 0.001).min(self.in_rate * 0.015); }
                         out[i..].fill([0.0; 2]); return;
                     }

@@ -28,11 +28,9 @@ export interface Layer { id: number; order: number; rec: boolean; vol: number; m
 export interface AmpState { state: 'off' | 'missing' | 'busy' | 'unknown' | 'ready'; name: string; volume: number; slot: number }
 export interface Preset { name: string; style: string; chain: Chain; ampVolume: number | null; factory: boolean }
 export interface Rec { name: string; path: string; secs: number; modified: number }
-export interface AmpSave { name: string; slot: number; own: boolean; playing: boolean }
-export type OnAmp = AmpSave & { chain: Chain; preset: string | null }
 export interface Idea { name: string; why: string; chain: Chain }
 export interface News { state: 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'failed' | 'installing'; version: string; notes: string; error: string; portable: boolean }
-export interface Boot { update: News; version: string; gemini: boolean; onAmp: OnAmp | null; ampBackups: number[]; settings: Settings; status: Status; presets: Preset[]; amp: AmpState; folder: string; layers: Layer[] }
+export interface Boot { update: News; version: string; gemini: boolean; settings: Settings; status: Status; presets: Preset[]; amp: AmpState; folder: string; layers: Layer[] }
 
 export const native = '__TAURI_INTERNALS__' in window
 export const isMini = location.search.includes('mini')

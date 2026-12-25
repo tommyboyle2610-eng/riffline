@@ -3,12 +3,12 @@
 use crate::settings::Chain;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::mpsc, time::{Duration, Instant}};
 use windows::{core::{HSTRING, PWSTR}, Win32::Security::Credentials::*};
 
 const URL: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
-/// The second is tried only when the first is overloaded.
-const MODELS: [&str; 2] = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+/// The first is the best at this. The others are asked too when it's slow, overloaded or over its limit.
+const MODELS: [&str; 3] = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"];
 const AMPS: [&str; 8] = ["Glass", "Tweed", "Chime", "Stack", "Lead", "Monolith", "Low End", "Hollow"];
 const CABS: [&str; 6] = ["Open 1x12", "Vintage 2x12", "Closed 4x12", "Modern 4x12", "Bass 8x10", "Flat speaker"];
 
@@ -52,7 +52,7 @@ signal_path 'amp' uses Riffline's own amp and cabinet and is right for nearly ev
 Dirt pedals: drive is general grit. overdrive boost tightens and pushes the amp. high gain is a thick distortion for a clean or crunch amp. fuzz is woolly and vintage, best into a clean amp. metalcore is scooped, tight and very heavy, best into a clean amp. Use none when the amp alone does the job.
 Amps: Glass is bright and clean. Tweed is warm and breaks up early. Chime is jangly with light crunch. Stack is classic rock crunch. Lead is smooth with lots of gain. Monolith is modern heavy metal. Low End is for bass guitar. Hollow is dark and mellow, good for jazz.
 Cabinets: Open 1x12 suits Glass, Tweed. Vintage 2x12 suits Chime, Hollow. Closed 4x12 suits Stack, Lead. Modern 4x12 suits Monolith. Bass 8x10 suits Low End. Flat speaker is for no colouring.
-Turn on only the effects the sound needs. Give switched-off effects sensible values anyway. Use a dirt pedal or the compressor, not both, and tremolo or chorus, not both, since the hardware can keep only one. High gain needs the noise gate. Keep overall loudness similar between sounds.
+Turn on only the effects the sound needs. Give switched-off effects sensible values anyway. High gain needs the noise gate. Keep overall loudness similar between sounds.
 If the player names an artist, song or amp, aim for the general character of that tone, and never put the name of a person, band, song or brand in the name.
 If current settings are given and the player asks for a change, change only what is needed and keep the rest and the name.
 name: 2 or 3 plain words, at most 24 characters. why: one short plain sentence to the player saying what you chose and why, without numbers.
@@ -86,28 +86,53 @@ fn idea(t: &str, base: Option<&Chain>) -> Result<Idea, String> {
 }
 fn body(model: &str, text: &str, base: Option<(&str, &Chain)>) -> Value {
     let input = match base { Some((n, c)) => format!("Current settings:\n{}\n\nThe player says: {text}", describe(n, c)), None => format!("The player says: {text}") };
-    json!({ "model": model, "store": false, "system_instruction": SYSTEM, "input": input, "response_format": { "type": "text", "mime_type": "application/json", "schema": schema() }, "generation_config": { "thinking_level": "low", "max_output_tokens": 6000 } })
+    json!({ "model": model, "store": false, "system_instruction": SYSTEM, "input": input, "response_format": { "type": "text", "mime_type": "application/json", "schema": schema() }, "generation_config": { "thinking_level": if model.ends_with("lite") { "minimal" } else { "low" }, "max_output_tokens": 6000 } })
 }
 fn text(v: &Value) -> String {
     let t: String = v["steps"].as_array().into_iter().flatten().filter(|s| s["type"] == "model_output").flat_map(|s| s["content"].as_array().into_iter().flatten()).filter_map(|c| c["text"].as_str()).collect();
     if t.is_empty() { v["output_text"].as_str().unwrap_or("").into() } else { t }
 }
-enum Fail { Busy, Told(String) }
+enum Fail { Busy, Slow, /** This model can't be used now */ Out(String), Told(String) }
 fn call(url: &str, key: &str, body: &Value) -> Result<String, Fail> {
-    use Fail::*; let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(45))).http_status_as_error(false).tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).build().into();
-    let mut r = a.post(url).header("x-goog-api-key", key).header("Api-Revision", "2026-05-20").send_json(body).map_err(|e| match e { ureq::Error::Timeout(_) => Told("Gemini took too long to answer. Try again.".into()), _ => Told("Couldn't reach Gemini. Check your internet connection.".into()) })?;
-    let s = r.status().as_u16(); let v: Value = r.body_mut().read_json().unwrap_or(Value::Null); let code = v["error"]["code"].as_str().unwrap_or("");
+    use Fail::*; let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false).tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).build().into();
+    let mut r = a.post(url).header("x-goog-api-key", key).header("Api-Revision", "2026-05-20").send_json(body).map_err(|e| match e { ureq::Error::Timeout(_) => Slow, _ => Told("Couldn't reach Gemini. Check your internet connection.".into()) })?;
+    let s = r.status().as_u16(); let v: Value = r.body_mut().read_json().unwrap_or(Value::Null);
+    // Google sometimes wraps an error in a list, with the name under "status" and a number under "code".
+    let v = match v { Value::Array(mut l) if !l.is_empty() => l.remove(0), v => v }; let code = v["error"]["code"].as_str().or(v["error"]["status"].as_str()).unwrap_or("");
     match s {
         200..=299 => { let t = text(&v); if t.is_empty() { Err(Told(if v["status"] == "incomplete" { "Gemini ran out of room for its answer. Try a shorter description." } else { "Gemini didn't suggest anything for that. Try describing the sound another way." }.into())) } else { Ok(t) } }
         401 | 403 => Err(Told("Gemini didn't accept your key. If it's new, wait a minute and try again. Otherwise, change the key.".into())),
-        429 => Err(Told(if code == "quota_exceeded" { "You've used today's Gemini allowance. Try again tomorrow." } else { "Gemini is getting too many requests. Wait a minute and try again." }.into())),
+        429 => Err(Out(if code == "quota_exceeded" || v.to_string().contains("PerDay") { "You've used today's Gemini allowance. Try again tomorrow." } else { "Gemini is getting too many requests. Wait a minute and try again." }.into())),
         400 if v["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("api key")) => Err(Told("Gemini didn't accept your key. Change the key and try again.".into())),
+        404 => Err(Out(format!("Gemini couldn't do that (error 404{}).", if code.is_empty() { String::new() } else { format!(", {code}") }))),
         500..=599 => Err(Busy), _ => Err(Told(format!("Gemini couldn't do that (error {s}{}).", if code.is_empty() { String::new() } else { format!(", {code}") }))),
     }
 }
-fn ask(url: &str, key: &str, words: &str, base: Option<(&str, &Chain)>) -> Result<Idea, String> {
+/// How long a model gets before the next one is asked as well.
+const HEAD_START: Duration = Duration::from_secs(10);
+/// Pauses before each request when the ones before it were turned away, as Google advises. Each model gets three goes.
+const WAITS: [f32; 9] = [0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 6.0, 1.0, 1.0];
+fn ask(url: &str, key: &str, words: &str, base: Option<(&str, &Chain)>) -> Result<Idea, String> { race(url, key, words, base, HEAD_START, 1.0) }
+/// Goes round the models until one gives a good answer. The first good answer wins.
+fn race(url: &str, key: &str, words: &str, base: Option<(&str, &Chain)>, head: Duration, pace: f32) -> Result<Idea, String> {
     let words: String = words.trim().chars().take(600).collect(); if words.is_empty() { return Err("Describe the sound you want.".into()) }
-    for m in MODELS { match call(url, key, &body(m, &words, base)) { Ok(t) => return idea(&t, base.map(|b| b.1)), Err(Fail::Told(e)) => return Err(e), Err(Fail::Busy) => {} } } Err("Gemini is busy right now. Try again in a minute.".into())
+    let (tx, rx) = mpsc::channel(); let (mut n, mut open, mut due) = (0, 0, Instant::now()); let (mut slow, mut told, mut out) = (false, None, [false; MODELS.len()]);
+    loop {
+        while n < WAITS.len() && out[n % MODELS.len()] { n += 1 }
+        if n >= WAITS.len() && open == 0 { break }
+        if n < WAITS.len() && Instant::now() >= due {
+            let (i, t, u, k, b) = (n % MODELS.len(), tx.clone(), url.to_string(), key.to_string(), body(MODELS[n % MODELS.len()], &words, base)); std::thread::spawn(move || { let _ = t.send((i, call(&u, &k, &b))); }); n += 1; open += 1; due = Instant::now() + head; continue;
+        }
+        let got = if n < WAITS.len() { rx.recv_timeout(due.saturating_duration_since(Instant::now())).ok() } else { rx.recv().ok() }; let Some((i, a)) = got else { continue }; open -= 1;
+        match a {
+            Ok(t) => match idea(&t, base.map(|b| b.1)) { Ok(i) => return Ok(i), Err(e) => return Err(e) },
+            Err(Fail::Told(e)) => return Err(e),
+            // Limits are counted for each model, so another may still have room. A model that isn't offered is skipped too.
+            Err(Fail::Out(e)) => { out[i] = true; told.get_or_insert(e); } Err(Fail::Slow) => slow = true, Err(Fail::Busy) => {}
+        }
+        if let Some(w) = WAITS.get(n) { due = due.min(Instant::now() + Duration::from_secs_f32(w * pace)) }
+    }
+    Err(match told { Some(e) if out.iter().all(|x| *x) => e, _ if slow => "Gemini took too long to answer. Try again in a minute.".into(), _ => "Google's Gemini servers are overloaded, and several tries didn't get through. It isn't your key. Try again in a few minutes.".into() })
 }
 pub fn make(words: &str, base: Option<(&str, &Chain)>) -> Result<Idea, String> { ask(URL, &key().ok_or("Add your Gemini key first.")?, words, base) }
 
@@ -127,11 +152,28 @@ mod tests {
     }
     #[test] fn changes_send_the_current_sound() { let c = Chain { mode: 2, amp: 5, ..Chain::default() }; let (u, h) = serve(vec![(200, good(&c, "Heavy"))]); ask(&u, "k", "brighter", Some(("Heavy", &c))).unwrap(); assert!(h.join().unwrap()[0].contains("Monolith")) }
     #[test] fn a_change_keeps_what_gemini_cannot_see() { let c = Chain { mode: 2, cab: 6, fz_on: true, mc_on: true, mc_low: 8.0, tr_on: true, ..Chain::default() }; assert_eq!(idea(&reply(&c, "x"), Some(&c)).unwrap().chain, c); let mut v: Value = serde_json::from_str(&reply(&c, "x")).unwrap(); v["dirt_pedal"] = json!("high gain"); let n = idea(&v.to_string(), Some(&c)).unwrap().chain; assert!(n.hg_on && !n.mc_on && !n.fz_on) }
+    /// A stand-in where the better model never answers in time.
+    #[test] fn a_slow_model_is_overtaken_by_the_fast_one() {
+        let c = Chain { mode: 2, amp: 4, ..Chain::default() }; let l = TcpListener::bind("127.0.0.1:0").unwrap(); let u = format!("http://{}/x", l.local_addr().unwrap()); let b = good(&c, "Quick");
+        std::thread::spawn(move || for x in l.incoming() { let (mut x, b) = (x.unwrap(), b.clone()); std::thread::spawn(move || { let mut buf = [0u8; 65536]; let mut t = String::new(); while !t.contains("gemini-3.") { let n = x.read(&mut buf).unwrap(); if n == 0 { return } t += &String::from_utf8_lossy(&buf[..n]) } std::thread::sleep(Duration::from_millis(if t.contains("flash-lite") { 300 } else { 8000 })); let _ = write!(x, "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()); }); });
+        let t = std::time::Instant::now(); assert_eq!(race(&u, "k", "lead", None, Duration::from_millis(400), 0.01).unwrap().name, "Quick"); assert!(t.elapsed() < Duration::from_secs(4));
+    }
+    #[test] fn understands_errors_in_a_list() {
+        let ans = |s: u16, b: Value| { let (u, h) = serve(vec![(s, json!([b]).to_string()); if s == 400 { 1 } else { 3 }]); let e = ask(&u, "k", "clean", None).unwrap_err(); h.join().unwrap(); e };
+        assert!(ans(400, json!({ "error": { "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT" } })).contains("accept your key"));
+        assert!(ans(429, json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{ "quotaId": "GenerateRequestsPerDayPerProject" }] } })).contains("today's")); assert!(ans(404, json!({ "error": { "code": 404, "status": "NOT_FOUND" } })).contains("NOT_FOUND"));
+    }
+    /// Goes to Google with a made-up key, to check the connection itself.
+    #[test] #[ignore] fn reaches_google() { let t = std::time::Instant::now(); let e = ask(URL, "not-a-key", "warm blues", None).unwrap_err(); println!("{e} {:?}", t.elapsed()); assert!(e.contains("accept your key")) }
     #[test] fn a_busy_model_falls_back_once() { let c = Chain { mode: 2, ..Chain::default() }; let (u, h) = serve(vec![(503, "{}".into()), (200, good(&c, "Ok"))]); assert!(ask(&u, "k", "clean", None).is_ok()); assert!(h.join().unwrap()[1].contains("gemini-3.5-flash-lite")) }
-    #[test] fn problems_are_explained() { for (s, b, w) in [(401, r#"{"error":{"code":"authentication"}}"#, "key"), (429, r#"{"error":{"code":"quota_exceeded"}}"#, "today"), (429, "{}", "minute"), (404, r#"{"error":{"code":"model_not_found"}}"#, "404"), (200, r#"{"status":"incomplete","steps":[]}"#, "shorter"), (200, "not json", "another way")] { let (u, _h) = serve(vec![(s, b.into())]); let e = ask(&u, "k", "x", None).unwrap_err(); assert!(e.contains(w), "{e}") } assert!(ask("http://127.0.0.1:9/x", "k", "x", None).unwrap_err().contains("internet")); assert!(ask("", "k", "  ", None).is_err()) }
+    #[test] fn keeps_trying_while_google_is_busy() {
+        let c = Chain { mode: 2, ..Chain::default() }; let no = || (503, "{}".to_string()); let mut a: Vec<_> = (0..7).map(|_| no()).collect(); a.push((200, good(&c, "Late"))); let (u, h) = serve(a); assert_eq!(race(&u, "k", "clean", None, HEAD_START, 0.02).unwrap().name, "Late"); assert_eq!(h.join().unwrap().len(), 8);
+        let (u, h) = serve((0..9).map(|_| no()).collect()); let e = race(&u, "k", "clean", None, HEAD_START, 0.02).unwrap_err(); assert!(e.contains("overloaded"), "{e}"); assert_eq!(h.join().unwrap().len(), 9);
+        let (u, h) = serve(vec![(429, "{}".into()), (404, "{}".into()), (200, good(&c, "Room"))]); assert_eq!(ask(&u, "k", "clean", None).unwrap().name, "Room", "limits are per model"); h.join().unwrap();
+    }
+    #[test] fn problems_are_explained() { for (s, b, w) in [(401, r#"{"error":{"code":"authentication"}}"#, "key"), (429, r#"{"error":{"code":"quota_exceeded"}}"#, "today"), (429, "{}", "minute"), (404, r#"{"error":{"code":"model_not_found"}}"#, "404"), (200, r#"{"status":"incomplete","steps":[]}"#, "shorter"), (200, "not json", "another way")] { let (u, _h) = serve(vec![(s, b.into()); 3]); let e = ask(&u, "k", "x", None).unwrap_err(); assert!(e.contains(w), "{e}") } assert!(ask("http://127.0.0.1:9/x", "k", "x", None).unwrap_err().contains("internet")); assert!(ask("", "k", "  ", None).is_err()) }
     #[test] fn wild_answers_are_tamed() {
         let mut v: Value = serde_json::from_str(&reply(&Chain { mode: 2, ..Chain::default() }, "A name that goes on for far too long to fit")).unwrap(); v["gain"] = json!(999); v["delay_ms"] = json!(-5); v["treble"] = json!("loud"); v["master"] = Value::Null;
         let i = idea(&v.to_string(), None).unwrap(); assert_eq!((i.chain.gain, i.chain.delay_ms, i.chain.treble, i.chain.master), (10.0, 40.0, 5.0, 5.0)); assert!(i.name.chars().count() <= 24); v["amp"] = json!("Toaster"); assert!(idea(&v.to_string(), None).is_err()); v["understood"] = json!(false); assert_eq!(idea(&v.to_string(), None).unwrap_err(), "Warm and simple.");
     }
-    #[test] fn every_result_also_fits_the_amp_sim() { let i = idea(&reply(&Chain { mode: 2, drive_on: true, delay_on: true, ..Chain::default() }, "x"), None).unwrap(); let mut b = [0u8; crate::amp::SIZE]; for k in 0..6 { b[2 + k] = k as u8 } assert!(crate::amp::valid(&crate::convert::to_amp(&i.chain, &b)).is_some()) }
 }
